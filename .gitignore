@@ -1,0 +1,9 @@
+*.Cache
+**/build/
+**/stock/
+**/backup/
+**/python/
+__pycache__/
+*.pyc
+*.zip
+game-path.txt
