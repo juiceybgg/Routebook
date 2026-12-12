@@ -2,19 +2,18 @@
 
 Routes, checkpoints, splits and run history for VHOLUME.
 
-**This is a pre-release, not an official release yet.** It is the version I use myself, shared early so it can sit in the Mod Loader. Things can change or break.
-
-[Download 3.11.0](https://github.com/juiceybgg/Routebook/releases/download/v3.11.0/Routebook-3.11.0.zip)
+[Download 3.12.0](https://github.com/juiceybgg/Routebook/releases/download/v3.12.0/Routebook-3.12.0.zip)
 
 For VHOLUME Steam build <!-- build -->27325765<!-- /build -->, Windows. [Older versions](https://github.com/juiceybgg/Routebook/releases)
 
-What changed in each version: [CHANGELOG](CHANGELOG.md). Known issues: [issues](https://github.com/juiceybgg/Routebook/issues).
+This is a pre-release, not an official release yet. It is the version I use myself, shared early so it can sit in the Mod Loader, so things can change or break. If something breaks, open an issue and say what you did. What changed in each version: [CHANGELOG](CHANGELOG.md). Known issues: [issues](https://github.com/juiceybgg/Routebook/issues).
 
 ## What it does
 
 - Routes and checkpoints. The first completed run on a map is cut into 10 sections and becomes the reference. Add, move and remove checkpoints on the MAP page.
 - Splits on screen. A line under the game timer shows the split against your PB, plus PB, sum of best, sum of best from finished runs, and best possible time. Each item has its own switch.
 - Run history. Every attempt, finished or restarted, with sections, golds and totals. Choose in the settings whether to keep every run, finished runs only, or PB only.
+- Stats. A dashboard with your true attempt count, median finish, progress by day, where the free time is (your PB sections against your best ones), how your finishes are spread and a chart of every finish. Runs show their gap to the PB (or the sum of best, your choice) in colour.
 - Compare and replay. Mark a run, see every other run against it section by section, replay two runs through a section together, or watch the two ghosts side by side.
 - Corner view. A minimap or a chase camera in the corner; zoom and choice are kept between levels.
 - Time trial. Two temporary gates and a timer, with Routebook stood down and nothing stored.
@@ -56,6 +55,7 @@ Steam can update the game again later. Verify integrity of game files gets you b
 <!-- versions -->
 | Routebook | VHOLUME Steam build | Game updated | Steam console command for that game version |
 |---|---|---|---|
+| [3.12.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.12.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.11.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.11.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 
 <!-- /versions -->
