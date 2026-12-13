@@ -80,6 +80,8 @@ class UVhBoardCache : USaveGame
     UPROPERTY()
     TArray<int> Fresh;         // 1 = your in-game best is better than what Steam's page shows
     UPROPERTY()
+    FString Me;                // your Steam id, remembered for when Steam is not signed in
+    UPROPERTY()
     TArray<FString> Who;       // Steam ids in place order, lined up with Times
     UPROPERTY()
     TArray<int> WebScore;      // your time as Steam's page last had it (0 = not listed)
@@ -1700,6 +1702,21 @@ class UVhBoardPage : UUserWidget
                 Cache.Who.Add("");
             Cache.Stamp = "";
         }
+        FString Live = LiveKey();
+        if (Cache != nullptr && (Cache.Me == "" || (Live != "" && Cache.Me != Live)))
+        {
+            for (int i = 0; i < Cache.Names.Num(); i++)
+            {
+                Cache.Rank[i] = 0;
+                Cache.Score[i] = 0;
+                Cache.Above[i] = 0;
+                Cache.Fresh[i] = 0;
+                Cache.WebScore[i] = 0;
+                Cache.WebRank[i] = 0;
+            }
+            Cache.Me = Live;
+            Cache.Stamp = "";
+        }
         if (Cache != nullptr)
         {
             for (int i = 0; i < Cache.Names.Num(); i++)
@@ -1751,7 +1768,10 @@ class UVhBoardPage : UUserWidget
             Cache.SortMode = Old.SortMode;
             Cache.Design = Old.Design;
             Cache.Level = Old.Level;
+            Cache.Me = Old.Me;
         }
+        if (LiveKey() != "")
+            Cache.Me = LiveKey();
         for (int i = 1; i < Parts.Num(); i++)
         {
             TArray<FString> Head = String::ParseIntoArray(Parts[i], "</lbid>", true);
@@ -1844,8 +1864,7 @@ class UVhBoardPage : UUserWidget
 
     void ReadBoard(int b, FString Xml)
     {
-        int64 MyId = USIK_SharedFile::ConvertSteamIdToInt64(SIK_User::GetSteamIdPure());
-        FString Me = f"{MyId}";
+        FString Me = MyKey();
         TArray<FString> Parts = String::ParseIntoArray(Xml, "<entry>", true);
         TArray<int> At;                      // At[r] = time of place r
         At.Add(0);
@@ -1871,8 +1890,11 @@ class UVhBoardPage : UUserWidget
         if (At.Num() < 2)
             return;
         Cache.Have[b] = 1;
-        Cache.Rank[b] = Rank;
-        Cache.Score[b] = Score;
+        if (Me != "")
+        {
+            Cache.Rank[b] = Rank;
+            Cache.Score[b] = Score;
+        }
         Cache.T1[b] = At[1];
         Cache.T10[b] = At.Num() > 10 ? At[10] : 0;
         Cache.T20[b] = At.Num() > 20 ? At[20] : 0;
@@ -1888,9 +1910,12 @@ class UVhBoardPage : UUserWidget
         }
         Cache.Times[b] = All;
         Cache.Who[b] = Ids;
-        Cache.WebScore[b] = Score;
-        Cache.WebRank[b] = Rank;
-        Cache.Fresh[b] = 0;
+        if (Me != "")
+        {
+            Cache.WebScore[b] = Score;
+            Cache.WebRank[b] = Rank;
+            Cache.Fresh[b] = 0;
+        }
     }
 
     // ---- what to show --------------------------------------------------------------------------
@@ -2076,6 +2101,8 @@ class UVhBoardPage : UUserWidget
     void Freshen(int b)
     {
         if (b < 0 || b >= Cache.Times.Num() || Cache.Have[b] == 0 || Cache.Times[b] == "")
+            return;
+        if (MyKey() == "")
             return;
         int Mine = LocalMs(b);
         // 2 ms of slack so rounding never counts as a new best
@@ -2308,6 +2335,8 @@ class UVhBoardPage : UUserWidget
             int Waiting = NewCount();
             FString Next = NextUpdate();
             Say(Status, Waiting > 0 ? f"(?) {Waiting} new PB, Steam updates {Next}" : f"(?) Steam updates {Next}");
+            if (MyKey() == "")
+                Say(Status, "Steam not signed in: your places are hidden");
         }
 
         int Pages = Math::Max(1, Math::CeilToInt(Order.Num() / 16.0));
@@ -2660,8 +2689,7 @@ class UVhBoardPage : UUserWidget
             Say(RowName[0], "Steam could not be reached.");
             return;
         }
-        int64 MyId = USIK_SharedFile::ConvertSteamIdToInt64(SIK_User::GetSteamIdPure());
-        FString Me = f"{MyId}";
+        FString Me = MyKey();
         int MyTime = MineMs(FullBoard);
         TArray<FString> Parts = String::ParseIntoArray(GhostReplayFile::BytesToString(Bytes), "<entry>", true);
         int Row = 0;
@@ -2739,10 +2767,20 @@ class UVhBoardPage : UUserWidget
         return 1;
     }
 
-    FString MyKey()
+    // "" when the game is not signed in to Steam (a real id is 17 digits).
+    FString LiveKey()
     {
         int64 MyId = USIK_SharedFile::ConvertSteamIdToInt64(SIK_User::GetSteamIdPure());
-        return f"{MyId}";
+        FString Id = f"{MyId}";
+        return Id.Len() == 17 ? Id : "";
+    }
+
+    FString MyKey()
+    {
+        FString Live = LiveKey();
+        if (Live != "")
+            return Live;
+        return Cache != nullptr ? Cache.Me : "";
     }
 
     bool WholeGame(int b)

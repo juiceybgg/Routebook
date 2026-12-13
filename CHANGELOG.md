@@ -1,5 +1,8 @@
 # Changelog
 
+## 3.13.1 (2026-12-13)
+- Fixed: opening Leaderboards without Steam signed in showed saved runs as new PBs and lost your places.
+
 ## 3.13.0 (2026-12-13)
 Leaderboards.
 - New on the main menu: your place and the time to the next bracket on every map, the full boards, and points standings.
