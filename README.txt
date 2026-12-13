@@ -10,6 +10,9 @@ Install
   If anything goes wrong: Steam > right-click VHOLUME > Properties > Installed Files > Verify integrity of game files
   puts the normal game back (your saves stay).
 
+Leaderboards
+  LEADERBOARDS on the main menu. It reads Steam's public leaderboard pages; nothing is uploaded.
+
 Using it
   F6 opens the menu (runs, map, routes, stats, settings). The menu pauses the game and its timer and shows the cursor:
   click tabs, rows and buttons, scroll with the wheel. F6 again (or CLOSE) resumes.

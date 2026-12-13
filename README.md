@@ -2,7 +2,7 @@
 
 Routes, checkpoints, splits and run history for VHOLUME.
 
-[Download 3.12.0](https://github.com/juiceybgg/Routebook/releases/download/v3.12.0/Routebook-3.12.0.zip)
+[Download 3.13.0](https://github.com/juiceybgg/Routebook/releases/download/v3.13.0/Routebook-3.13.0.zip)
 
 For VHOLUME Steam build <!-- build -->27325765<!-- /build -->, Windows. [Older versions](https://github.com/juiceybgg/Routebook/releases)
 
@@ -10,6 +10,7 @@ This is a pre-release, not an official release yet. It is the version I use myse
 
 ## What it does
 
+- Leaderboards. A page on the main menu with your place and the time to the next bracket on every map, the full boards and points standings.
 - Routes and checkpoints. The first completed run on a map is cut into 10 sections and becomes the reference. Add, move and remove checkpoints on the MAP page.
 - Splits on screen. A line under the game timer shows the split against your PB, plus PB, sum of best, sum of best from finished runs, and best possible time. Each item has its own switch.
 - Run history. Every attempt, finished or restarted, with sections, golds and totals. Choose in the settings whether to keep every run, finished runs only, or PB only.
@@ -39,6 +40,8 @@ If anything goes wrong, you can always get the normal game back with Steam: righ
 
 Routebook is internal: it runs inside the game as a script, the same way the game's own features do. There's no injector, DLL or program running next to the game. The installer puts the script files in the game's `Script` folder, lets the game compile them once, adds the result to the game's compiled script file, then removes its files again. A copy of the original file is kept so `RESTORE.cmd` can put it back exactly.
 
+The leaderboard features download Steam's public leaderboard pages for VHOLUME. Nothing is uploaded.
+
 ## Game updated?
 
 Run `UPDATE.cmd`. If that doesn't fix it, check [releases](https://github.com/juiceybgg/Routebook/releases) for a new version.
@@ -65,3 +68,13 @@ Steam can update the game again later. Verify integrity of game files gets you b
 ## Notes
 
 Unofficial, not affiliated with the VHOLUME devs.
+
+## Screenshots
+
+Click one to see it full size.
+
+<table>
+<tr><td align="center"><a href="media/runs.webp"><img src="media/runs.webp" width="280" alt="Runs: every attempt with its gap to your PB"></a><br><sub>Runs: every attempt with its gap to your PB</sub></td><td align="center"><a href="media/map.webp"><img src="media/map.webp" width="280" alt="Map: your route and checkpoints"></a><br><sub>Map: your route and checkpoints</sub></td><td align="center"><a href="media/stats.webp"><img src="media/stats.webp" width="280" alt="Stats: progress by day, where the free time is"></a><br><sub>Stats: progress by day, where the free time is</sub></td></tr>
+<tr><td align="center"><a href="media/settings.webp"><img src="media/settings.webp" width="280" alt="Settings and keys"></a><br><sub>Settings and keys</sub></td><td align="center"><a href="media/all.webp"><img src="media/all.webp" width="280" alt="All: everything on one page"></a><br><sub>All: everything on one page</sub></td><td align="center"><a href="media/compare.webp"><img src="media/compare.webp" width="280" alt="Compare two runs section by section"></a><br><sub>Compare two runs section by section</sub></td></tr>
+<tr><td align="center"><a href="media/time-trial.webp"><img src="media/time-trial.webp" width="280" alt="Time trial"></a><br><sub>Time trial</sub></td><td align="center"><a href="media/in-game.webp"><img src="media/in-game.webp" width="280" alt="In game: split line and minimap"></a><br><sub>In game: split line and minimap</sub></td><td align="center"><a href="media/corner-view.png"><img src="media/corner-view.png" width="280" alt="Corner view"></a><br><sub>Corner view</sub></td></tr>
+</table>

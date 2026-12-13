@@ -197,6 +197,8 @@ class UVhRouteSettings : USaveGame
     UPROPERTY()
     bool bHudBpt = true;
     UPROPERTY()
+    bool bHudBoard = true;             // leaderboard place and the time to the next bracket (from Steam's public page)
+    UPROPERTY()
     int AttemptMode = 1;               // attempts + resets counter: 0 off, 1 total (this map, all time), 2 session (since this map was loaded)
     UPROPERTY()
     int Look = 3;                     // 0 Classic, 1 Chill, 2 Matrix, 3 Neon, 4 Chaos
@@ -1106,6 +1108,11 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     // HUD
     UTextBlock DeltaText;
     UTextBlock InfoText;
+    // leaderboard line
+    FString BoardText = "";
+    TArray<int> BoardOthers;       // other players' times in ms, fastest first (top 201 of this map)
+    int BoardMine = 0;             // your best known online time in ms (0 = not in the top 201)
+    bool bBoardRead = false;
     FString DeltaLine = "";
     FLinearColor DeltaColour = FLinearColor(1, 1, 1, 1);
     FString Notice = "";
@@ -1209,6 +1216,139 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         ImportOldRuns();
         RebuildMarkers();
         System::SetTimer(this, n"Tick", 0.01, true);
+        if (Settings.bHudBoard)
+            BoardRequest();
+    }
+
+    // =========================================================================== leaderboard place
+    // Read only: two downloads of Steam's public leaderboard pages when a map loads. Nothing is uploaded or written.
+
+    void BoardRequest()
+    {
+        FVholumeDownloadBytesDelegate Done;
+        Done.BindUFunction(this, n"BoardList");
+        VholumeHttp::DownloadBytesFromUrl(1, "https://steamcommunity.com/stats/4131730/leaderboards/?xml=1", Done);
+    }
+
+    // The list of boards: find the one named like this map (workshop maps have none).
+    UFUNCTION()
+    void BoardList(int64 RequestId, bool bSuccess, const TArray<uint8>& Bytes)
+    {
+        if (!bSuccess)
+            return;
+        TArray<FString> Parts = String::ParseIntoArray(GhostReplayFile::BytesToString(Bytes), "<lbid>", true);
+        FString Wanted = f"</lbid><name>{MapName}</name>";
+        for (int i = 1; i < Parts.Num(); i++)
+        {
+            if (!Parts[i].Contains(Wanted))
+                continue;
+            TArray<FString> Head = String::ParseIntoArray(Parts[i], "</lbid>", true);
+            FString Id = Head[0];
+            FVholumeDownloadBytesDelegate Done;
+            Done.BindUFunction(this, n"BoardEntries");
+            VholumeHttp::DownloadBytesFromUrl(2, f"https://steamcommunity.com/stats/4131730/leaderboards/{Id}/?xml=1&start=1&end=201", Done);
+            return;
+        }
+    }
+
+    UFUNCTION()
+    void BoardEntries(int64 RequestId, bool bSuccess, const TArray<uint8>& Bytes)
+    {
+        if (!bSuccess)
+            return;
+        int64 MyId = USIK_SharedFile::ConvertSteamIdToInt64(SIK_User::GetSteamIdPure());
+        FString Me = f"{MyId}";
+        TArray<FString> Parts = String::ParseIntoArray(GhostReplayFile::BytesToString(Bytes), "<entry>", true);
+        BoardOthers.Empty();
+        BoardMine = 0;
+        for (int i = 1; i < Parts.Num(); i++)
+        {
+            FString Row = Parts[i].Replace("<steamid>", "").Replace("</steamid><score>", "|").Replace("</score><rank>", "|").Replace("</rank>", "|");
+            TArray<FString> F = String::ParseIntoArray(Row, "|", true);
+            if (F.Num() < 3)
+                continue;
+            int Score = String::Conv_StringToInt(F[1]);
+            if (Score <= 0)
+                continue;
+            if (F[0] == Me)
+                BoardMine = Score;
+            else
+                BoardOthers.Add(Score);
+        }
+        bBoardRead = BoardOthers.Num() > 0 || BoardMine > 0;
+        BoardRefresh();
+        // Steam's page can be an hour behind: a better saved best counts straight away
+        int Saved = VhbGhostBestMs(MapName);
+        if (Saved > 0 && (BoardMine == 0 || Saved <= BoardMine - 2))
+            BoardFinished(Saved / 1000.0);
+    }
+
+    // Steam's page can be up to about an hour old, so a finish is applied to it here straight away.
+    void BoardFinished(float64 Seconds)
+    {
+        if (!bBoardRead || Seconds <= 0)
+            return;
+        int Done = Ms(Seconds);
+        int Last = BoardOthers.Num() > 0 ? BoardOthers[BoardOthers.Num() - 1] : 0;
+        if (BoardMine > 0 ? Done < BoardMine : (BoardOthers.Num() < 200 || Done < Last))
+        {
+            BoardMine = Done;
+            BoardRefresh();
+        }
+    }
+
+    void BoardRefresh()
+    {
+        BoardText = "";
+        if (!bBoardRead)
+            return;
+        int Mine = BoardMine;
+        if (Mine <= 0 && Data.Routes[Data.Active].PbRunId >= 0)
+            Mine = Math::RoundToInt(Data.Routes[Data.Active].PbTime * 1000.0);
+        int Rank = 1;
+        for (int i = 0; i < BoardOthers.Num(); i++)
+        {
+            if (BoardOthers[i] < Mine)
+                Rank++;
+        }
+        if (Mine <= 0 || Rank > 200)
+        {
+            if (BoardOthers.Num() < 200)
+                return;
+            if (Mine > 0)
+            {
+                FString Gap = SecondsText((Mine - BoardOthers[199] + 1) / 1000.0);
+                BoardText = f"top 200 -{Gap}";
+            }
+            else
+            {
+                FString Cut = TimeText(BoardOthers[199] / 1000.0);
+                BoardText = f"top 200: {Cut}";
+            }
+            return;
+        }
+        if (Rank == 1)
+        {
+            BoardText = "#1";
+            return;
+        }
+        int Target = Rank - 1;                   // inside the top 10: the next place up
+        bool bBand = Rank > 10;
+        if (Rank > 100)
+            Target = 100;
+        else if (Rank > 50)
+            Target = 50;
+        else if (Rank > 20)
+            Target = 20;
+        else if (Rank > 10)
+            Target = 10;
+        if (Target > BoardOthers.Num())
+            return;
+        FString Need = SecondsText((Mine - BoardOthers[Target - 1] + 1) / 1000.0);
+        if (bBand)
+            BoardText = f"#{Rank}  top {Target} -{Need}";
+        else
+            BoardText = f"#{Rank}  #{Target} -{Need}";
     }
 
     // =========================================================================== data
@@ -1801,6 +1941,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             BaselineLevelTime = LevelTime;
             if (bInAttempt)
                 FinishAttempt(LevelTime);
+            BoardFinished(LevelTime);
             LastLive = 0;
             bClockSeen = false;
         }
@@ -3823,6 +3964,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (Which == 25) Settings.bHudSobRuns = !Settings.bHudSobRuns;
         if (Which == 26) Settings.bHudBpt = !Settings.bHudBpt;
         if (Which == 27) Settings.bHudNotice = !Settings.bHudNotice;
+        if (Which == 29)
+        {
+            Settings.bHudBoard = !Settings.bHudBoard;
+            if (Settings.bHudBoard && !bBoardRead)
+                BoardRequest();
+        }
         if (Which == 28) Settings.AttemptMode = (Settings.AttemptMode + 3 + (Dir < 0 ? -1 : 1)) % 3;
         if (Which == 8) Settings.bKeepFailed = !Settings.bKeepFailed;
         if (Which == 13)
@@ -4194,6 +4341,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                 Info += f"   BPT {Bpt}";
             }
         }
+        if (Settings.bHudBoard && BoardText != "")
+            Info += f"   {BoardText}";
         if (Settings.AttemptMode > 0)
         {
             int Att = Settings.AttemptMode == 2 ? SessionAttempts : Data.TotalAttempts;
@@ -7345,6 +7494,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             Ids.Add(25);
             Ids.Add(26);
             Ids.Add(28);
+            Ids.Add(29);
         }
         Ids.Add(9);
         Ids.Add(10);
@@ -7429,6 +7579,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (Id == 25) { FString V = OnOff(Settings.bHudSobRuns); return f"   SoB (completed runs)  {V}"; }
         if (Id == 26) { FString V = OnOff(Settings.bHudBpt); return f"   BPT (best possible)   {V}"; }
         if (Id == 27) { FString V = OnOff(Settings.bHudNotice); return f"   Messages (PB, missed) {V}"; }
+        if (Id == 29) { FString V = OnOff(Settings.bHudBoard); return f"   Leaderboard place     {V}"; }
         if (Id == 28) { FString V = Settings.AttemptMode == 0 ? "Off" : (Settings.AttemptMode == 1 ? "Total" : "Session"); return f"   Attempts, resets      {V}"; }
         return bConfirmWipe ? "Delete ALL runs on this map - press Delete again to confirm" : "Delete all runs on this map   (Delete)";
     }

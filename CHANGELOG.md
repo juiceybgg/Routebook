@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.13.0 (2026-12-13)
+Leaderboards.
+- New on the main menu: your place and the time to the next bracket on every map, the full boards, and points standings.
+- The split line can show your leaderboard place.
+- Reads Steam's public leaderboard pages. Nothing is uploaded.
+- Works on VHOLUME 1.0.1.359.
+
 ## 3.12.0 (2026-12-12)
 Still a pre-release. A big readability update to the menu.
 - The Runs list shows how far each run was off your PB with a coloured bar (gold on it, green close, orange a bit off, red further off), and when it was run (day/month). Every list has column headers and a colour key under it.
