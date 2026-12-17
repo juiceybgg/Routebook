@@ -1,4 +1,5 @@
 ﻿# VHOLUME mod installer (shared by all mods; every mod folder carries an identical copy).
+# installer-version: 2
 #   Install : add this mod, then rebuild the game's script file with every installed mod compiled together.
 #   Remove  : take this mod out, rebuild with the others (or put the original file back if none are left).
 #   Check   : build + verify with this mod added, but leave the game exactly as it was (use after a game update).
@@ -299,6 +300,28 @@ try {
                 $owner[$relPath] = $m.Name
             }
         }
+        # Shared kit files (src\shared\*, identical in every mod that carries them) are staged ONCE under Script\_shared, so a file
+        # that several mods ship is compiled only once. First line "// kit-version: N": the highest N wins; same N must be identical.
+        $kitVer = @{}
+        foreach ($m in $set) {
+            $sd = Join-Path $m.Src 'shared'
+            if (-not (Test-Path $sd)) { continue }
+            foreach ($f in (Get-ChildItem $sd -Recurse -File)) {
+                $relPath = '_shared\' + $f.FullName.Substring($sd.Length + 1)
+                $dest = "$union\$relPath"
+                $km = [regex]::Match((Get-Content $f.FullName -TotalCount 1), 'kit-version:\s*([0-9]+)')
+                $v = if ($km.Success) { [int]$km.Groups[1].Value } else { 0 }
+                if (Test-Path $dest) {
+                    if ((Sha $dest) -eq (Sha $f.FullName)) { continue }
+                    if ($v -eq $kitVer[$relPath]) { throw "$($owner[$relPath]) and $($m.Name) ship different copies of shared\$($f.Name) with the same kit version. Update both mods to the same version." }
+                    if ($v -lt $kitVer[$relPath]) { continue }
+                }
+                New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+                Copy-Item $f.FullName $dest -Force
+                $kitVer[$relPath] = $v
+                $owner[$relPath] = $m.Name
+            }
+        }
         $ours = $false
         foreach ($n in $allNames) { if (Test-Path "$script\$n") { $ours = $true } }       # leftovers of an interrupted run
         foreach ($f in (Get-ChildItem $union -Recurse -File)) {
@@ -311,6 +334,7 @@ try {
         Clear-Staged
         foreach ($m in $set) {
             Copy-Item $m.Src "$script\$($m.Name)" -Recurse
+            Remove-Item "$script\$($m.Name)\shared" -Recurse -Force -ErrorAction SilentlyContinue
             if (Test-Path $m.Pre) { & $m.Pre -Stage "$script\$($m.Name)" -Steamapps $steamapps }
         }
         Copy-Item "$union\*" $script -Recurse -Force

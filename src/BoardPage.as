@@ -1,4 +1,4 @@
-// Routebook: LEADERBOARDS page on the main menu. One card per map with your place and the time to the next bracket.
+// Routebook: LEADERBOARDS page, opened from the shared mod hub. One card per map with your place and the time to the next bracket.
 // Read only: it downloads Steam's public leaderboard pages (at most once an hour unless you press Refresh) and
 // keeps the last result in the save slot "VhLbCache2". Nothing is uploaded; no game data is written.
 
@@ -3290,38 +3290,18 @@ class UVhBoardPage : UUserWidget
     UFUNCTION() void BtnOverdrive() { UseDesign(Look, Level == 2 ? 0 : 2); }
 }
 
-// ---- the LEADERBOARDS entry in the main menu -----------------------------------------------------
-// A copy of one of the game's own menu entries, added under the others (the same way Shuffle% adds its own).
+// ---- the LEADERBOARDS page, opened from the shared mod hub ---------------------------------------
 
 UCLASS()
 class UVhBoardSubsystem : UScriptWorldSubsystem
 {
-    UUserWidget InjectedMenu;
-    UUserWidget Entry;
     UVhBoardPage Page;
 
-    UFUNCTION(BlueprintOverride)
-    void OnWorldBeginPlay()
-    {
-        if (Gameplay::GetCurrentLevelName(true).Contains("MainMenu"))
-            System::SetTimer(this, n"VhbPoll", 0.5, true);
-    }
-
     UFUNCTION()
-    void VhbPoll()
+    void HubOpenBoards()
     {
-        TArray<UUserWidget> Menus;
-        Widget::GetAllWidgetsOfClass(Menus, UUserWidget::StaticClass(), false);
-        for (int i = 0; i < Menus.Num(); i++)
-        {
-            UUserWidget Menu = Menus[i];
-            if (Menu == nullptr || Menu == InjectedMenu)
-                continue;
-            if (!Menu.GetClass().GetName().ToString().Contains("MainMenu"))
-                continue;
-            if (Inject(Menu))
-                InjectedMenu = Menu;
-        }
+        MuCloseMenu();
+        OnBoardsClicked();
     }
 
     UFUNCTION()
@@ -3337,105 +3317,5 @@ class UVhBoardSubsystem : UScriptWorldSubsystem
             Page.AddToViewport(500);
         }
         Page.Open();
-    }
-
-    bool Inject(UUserWidget Menu)
-    {
-        TArray<UWidget> All;
-        Menu.GetAllWidgets(All);
-        UUserWidget Template = FindTemplate(All);
-        if (Template == nullptr)
-            return false;
-        UPanelWidget Container = Template.GetParent();
-        if (Container == nullptr)
-            return false;
-        for (int i = 0; i < Container.GetChildrenCount(); i++)
-        {
-            if (LabelOf(Container.GetChildAt(i)).ToUpper() == "LEADERBOARDS")
-                return true;
-        }
-        Entry = WidgetBlueprint::CreateWidget(TSubclassOf<UUserWidget>(Template.GetClass()), Gameplay::GetPlayerController(0));
-        if (Entry == nullptr)
-            return false;
-        TArray<UWidget> Inner;
-        Entry.GetAllWidgets(Inner);
-        for (int i = 0; i < Inner.Num(); i++)
-        {
-            UTextBlock T = Cast<UTextBlock>(Inner[i]);
-            if (T != nullptr)
-                T.SetText(FText::FromString("LEADERBOARDS"));
-            UButton B = Cast<UButton>(Inner[i]);
-            if (B != nullptr)
-                B.OnClicked.AddUFunction(this, n"OnBoardsClicked");
-        }
-        UVerticalBoxSlot Src = Cast<UVerticalBoxSlot>(Template.Slot);
-        UVerticalBoxSlot Dst = Cast<UVerticalBoxSlot>(Container.AddChild(Entry));
-        if (Src != nullptr && Dst != nullptr)
-        {
-            Dst.SetPadding(Src.Padding);
-            Dst.SetHorizontalAlignment(Src.HorizontalAlignment);
-            Dst.SetVerticalAlignment(Src.VerticalAlignment);
-            Dst.SetSize(Src.Size);
-        }
-        return true;
-    }
-
-    // The menu's own list: the vertical box with four or more shown entries of one class; use its last one.
-    UUserWidget FindTemplate(TArray<UWidget> All)
-    {
-        UUserWidget Best;
-        int BestCount = 0;
-        for (int i = 0; i < All.Num(); i++)
-        {
-            UVerticalBox Box = Cast<UVerticalBox>(All[i]);
-            if (Box == nullptr)
-                continue;
-            int Count = Box.GetChildrenCount();
-            for (int c = 0; c < Count; c++)
-            {
-                UUserWidget First = Cast<UUserWidget>(Box.GetChildAt(c));
-                if (First == nullptr || !Visible(First))
-                    continue;
-                TArray<UUserWidget> Same;
-                for (int k = 0; k < Count; k++)
-                {
-                    UUserWidget Other = Cast<UUserWidget>(Box.GetChildAt(k));
-                    if (Other == nullptr || !Visible(Other) || Other.GetClass() != First.GetClass())
-                        continue;
-                    if (LabelOf(Other).TrimStartAndEnd().IsEmpty())
-                        continue;
-                    Same.Add(Other);
-                }
-                if (Same.Num() >= 4 && Same.Num() > BestCount)
-                {
-                    BestCount = Same.Num();
-                    Best = Same[Same.Num() - 1];
-                }
-                break;
-            }
-        }
-        return Best;
-    }
-
-    bool Visible(UWidget Item)
-    {
-        ESlateVisibility Vis = Item.GetVisibility();
-        return Vis != ESlateVisibility::Collapsed && Vis != ESlateVisibility::Hidden;
-    }
-
-    FString LabelOf(UWidget Item)
-    {
-        UUserWidget User = Cast<UUserWidget>(Item);
-        if (User == nullptr)
-            return "";
-        TArray<UWidget> Inner;
-        User.GetAllWidgets(Inner);
-        for (int i = 0; i < Inner.Num(); i++)
-        {
-            UTextBlock T = Cast<UTextBlock>(Inner[i]);
-            if (T != nullptr)
-                return T.GetText().ToString();
-        }
-        return "";
     }
 }

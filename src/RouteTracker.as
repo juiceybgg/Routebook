@@ -14,6 +14,7 @@
 //
 // F6 opens the menu.  Data: SaveGames/VhRoutesV4_<map>.sav (+ VhRouteSettingsV4.sav, VhRouteHistoryV4.sav)
 
+const FString VHR_VERSION = "3.15.0";
 const float32 VHR_HUD_MARKER = 0.996;
 const int VHR_MAX_TRACES = 60;          // completed runs that keep their full path (plus PB/reference runs)
 const int VHR_MAX_RUNS = 3000;
@@ -1208,9 +1209,32 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     int Cursor = 0;            // index along the map's reference path
     bool bConfirmWipe = false;
 
+    UFUNCTION()
+    void HubBoardReady()
+    {
+        UVhBoardSubsystem Boards = UVhBoardSubsystem::Get();
+        if (Boards == nullptr)
+            return;
+        MuRegister("Routebook", "Routebook", VHR_VERSION, "Checkpoint routes, splits and run history for every level, plus your leaderboard places.", Boards);
+        if (!MuIsOff("Routebook"))
+            MuAddAction("Routebook", "boards", "Leaderboards", "Your place on every map", n"HubOpenBoards");
+        System::ClearTimer(this, "HubBoardReady");
+    }
+
     UFUNCTION(BlueprintOverride)
     void OnWorldBeginPlay()
     {
+        UVhBoardSubsystem Boards = UVhBoardSubsystem::Get();
+        if (Boards != nullptr)
+            MuRegister("Routebook", "Routebook", VHR_VERSION, "Checkpoint routes, splits and run history for every level, plus your leaderboard places.", Boards);
+        else
+            MuRegister("Routebook", "Routebook", VHR_VERSION, "Checkpoint routes, splits and run history for every level, plus your leaderboard places.", this);
+        if (MuIsOff("Routebook"))
+            return;
+        if (Boards != nullptr)
+            MuAddAction("Routebook", "boards", "Leaderboards", "Your place on every map", n"HubOpenBoards");
+        else
+            System::SetTimer(this, n"HubBoardReady", 0.25, true);
         MapName = Gameplay::GetCurrentLevelName(true);
         MapRaw = Gameplay::GetCurrentLevelName(false);
         if (MapName.Contains("MainMenu") || MapName.Len() == 0)

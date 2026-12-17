@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.15.0 (2026-12-17)
+
+- The Leaderboards page now opens from the Mods button on the main menu instead of its own main menu entry. The Mods button appears when an installed mod has a menu page.
+- Routebook can be switched off from the Mods page.
+
 ## 3.14.0 (2026-12-17)
 - New setting, History lines kept (1000 to 3000, default 3000), so the run history file stops growing forever. Older saves still load.
 - Each route now has its own id, so a route you create after deleting another can no longer show the deleted route's runs, PB or stats. Existing saves are upgraded the first time they load.

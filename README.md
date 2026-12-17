@@ -2,15 +2,15 @@
 
 Routes, checkpoints, splits and run history for VHOLUME.
 
-[Download 3.14.0](https://github.com/juiceybgg/Routebook/releases/download/v3.14.0/Routebook-3.14.0.zip)
+[Download 3.15.0](https://github.com/juiceybgg/Routebook/releases/download/v3.15.0/Routebook-3.15.0.zip)
 
-For VHOLUME Steam build <!-- build -->27325765<!-- /build -->, Windows. [Older versions](https://github.com/juiceybgg/Routebook/releases)
+For VHOLUME Steam build <!-- build -->27509230<!-- /build -->, Windows. [Older versions](https://github.com/juiceybgg/Routebook/releases)
 
 This is a pre-release, not an official release yet. It is the version I use myself, shared early so it can sit in the Mod Loader, so things can change or break. If something breaks, open an issue and say what you did. What changed in each version: [CHANGELOG](CHANGELOG.md). Known issues: [issues](https://github.com/juiceybgg/Routebook/issues).
 
 ## What it does
 
-- Leaderboards. A page on the main menu with your place and the time to the next bracket on every map, the full boards and points standings.
+- Leaderboards. A page, opened from the Mods button on the main menu, with your place and the time to the next bracket on every map, the full boards and points standings.
 - Routes and checkpoints. The first completed run on a map is cut into 10 sections and becomes the reference. Add, move and remove checkpoints on the MAP page.
 - Splits on screen. A line under the game timer shows the split against your PB, plus PB, sum of best, sum of best from finished runs, and best possible time. Each item has its own switch.
 - Run history. Every attempt, finished or restarted, with sections, golds and totals. Choose in the settings whether to keep every run, finished runs only, or PB only.
@@ -58,6 +58,7 @@ Steam can update the game again later. Verify integrity of game files gets you b
 <!-- versions -->
 | Routebook | VHOLUME Steam build | Game updated | Steam console command for that game version |
 |---|---|---|---|
+| [3.15.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.15.0) | 27509230 | 2026-12-18 | `download_depot 4131730 4131731 845407865333854520` |
 | [3.14.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.14.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.13.1](https://github.com/juiceybgg/Routebook/releases/tag/v3.13.1) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.13.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.13.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
