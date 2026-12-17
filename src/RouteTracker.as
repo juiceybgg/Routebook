@@ -17,6 +17,9 @@
 const float32 VHR_HUD_MARKER = 0.996;
 const int VHR_MAX_TRACES = 60;          // completed runs that keep their full path (plus PB/reference runs)
 const int VHR_MAX_RUNS = 3000;
+const int VHR_HISTORY_MIN = 1000;       // Settings > History lines kept (floor)
+const int VHR_HISTORY_MAX = 3000;       // ceiling: the per-attempt save cost grows with this
+const int VHR_HISTORY_STEP = 250;       // 1000, 1250, ... 3000
 const int VHR_ROWS = 22;
 const float32 VHR_MENU_W = 1680;
 const float32 VHR_MENU_H = 920;
@@ -72,6 +75,8 @@ USTRUCT()
 struct FVhRoute
 {
     UPROPERTY()
+    int Id = -1;                      // stable id: runs match by it, never by the name
+    UPROPERTY()
     FString Name;
     UPROPERTY()
     bool bAuto = true;                 // gates cut from the reference run (10 equal sections)
@@ -117,6 +122,8 @@ struct FVhRun
     UPROPERTY()
     int Id = 0;
     UPROPERTY()
+    int RouteId = -1;                 // route this run was made on (-1 = saved before route ids)
+    UPROPERTY()
     FString Route;
     UPROPERTY()
     FString Outcome;                   // Completed / Restarted / Left
@@ -149,6 +156,8 @@ class UVhRouteData : USaveGame
     int Active = 0;
     UPROPERTY()
     int NextRunId = 1;
+    UPROPERTY()
+    int NextRouteId = 1;
     UPROPERTY()
     TArray<FVhRoute> Routes;
     UPROPERTY()
@@ -210,6 +219,8 @@ class UVhRouteSettings : USaveGame
     int CompareMode = 0;               // what times are compared with: 0 PB, 1 SoB (any attempt), 2 SoB (finished runs)
     UPROPERTY()
     int TrackMode = 0;                 // which runs are kept: 0 every run, 1 finished runs only, 2 PB only
+    UPROPERTY()
+    int HistoryKeep = 3000;            // newest lines kept in VhRouteHistoryV4 (1000..3000)
     UPROPERTY()
     int FeedMode = 0;                  // corner view (kept between levels): 0 minimap, 1 chase cam, 2 chase cam no clip, 3 off
     UPROPERTY()
@@ -1104,6 +1115,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     float64 PrevLive = 0;
     bool bHavePrev = false;
     TArray<float64> GateMin;   // closest approach to each checkpoint this attempt (near-miss report)
+    int AttemptLayout = 0;     // layout the attempt was started on: a checkpoint edit mid-run must not re-label it
+    int AttemptGates = 0;      // checkpoints on that layout
 
     // HUD
     UTextBlock DeltaText;
@@ -1381,6 +1394,27 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         if (D.Active < 0 || D.Active >= D.Routes.Num())
             D.Active = 0;
+        // Route ids: once per save, old runs find their route by name; afterwards runs match by id.
+        if (D.NextRouteId < 1)
+            D.NextRouteId = 1;
+        for (int r = 0; r < D.Routes.Num(); r++)
+        {
+            if (D.Routes[r].Id < 0)
+                D.Routes[r].Id = D.NextRouteId++;
+        }
+        for (int i = 0; i < D.Runs.Num(); i++)
+        {
+            if (D.Runs[i].RouteId >= 0)
+                continue;
+            for (int r = 0; r < D.Routes.Num(); r++)
+            {
+                if (D.Routes[r].Name == D.Runs[i].Route)
+                {
+                    D.Runs[i].RouteId = D.Routes[r].Id;
+                    break;
+                }
+            }
+        }
         if (D.Counted == 0)
         {
             // First load with the counters: start from the runs already saved (downloaded ghosts are not attempts).
@@ -1395,6 +1429,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                     D.TotalResets++;
             }
             D.Counted = 1;
+        }
+        // Heal saves whose NextRunId sits behind a saved run id (imported or copied runs).
+        for (int i = 0; i < D.Runs.Num(); i++)
+        {
+            if (D.Runs[i].Id >= D.NextRunId)
+                D.NextRunId = D.Runs[i].Id + 1;
         }
         return D;
     }
@@ -1412,6 +1452,18 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (H == nullptr)
             return;
         H.Entries.Add(Line);
+        int Keep = VHR_HISTORY_MIN;
+        if (Settings != nullptr)
+            Keep = Settings.HistoryKeep;
+        Keep = Math::Max(VHR_HISTORY_MIN, Math::Min(VHR_HISTORY_MAX, Keep));
+        if (H.Entries.Num() > Keep)
+        {
+            // keep the newest lines only: the log is export-only and nothing reads it back
+            TArray<FString> Kept;
+            for (int i = H.Entries.Num() - Keep; i < H.Entries.Num(); i++)
+                Kept.Add(H.Entries[i]);
+            H.Entries = Kept;
+        }
         Gameplay::SaveGameToSlot(H, "VhRouteHistoryV4", 0);
     }
 
@@ -1423,6 +1475,14 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                 return i;
         }
         return -1;
+    }
+
+    // Which route a run belongs to. Old saves (no RouteId) only know the name.
+    bool IsOnRoute(FVhRun Run, int R)
+    {
+        if (Run.RouteId >= 0)
+            return Run.RouteId == Data.Routes[R].Id;
+        return Run.Route == Data.Routes[R].Name;
     }
 
     // Where (0..1) the straight move P0 -> P1 first enters the sphere (G, R); -1 if it never does.
@@ -1542,7 +1602,9 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         for (int r = 0; r < Data.Runs.Num(); r++)
         {
-            // Only runs recorded against the current checkpoint layout count.
+            // Only runs recorded on this route, against its current checkpoint layout, count.
+            if (!IsOnRoute(Data.Runs[r], R))
+                continue;
             if (Data.Runs[r].LayoutVersion != Data.Routes[R].LayoutVersion)
                 continue;
             TArray<float64> S = RunSplits(r, R);
@@ -1819,7 +1881,9 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             }
             if (At < 0)
                 break;
+            int GoneId = Data.Runs[At].Id;
             Data.Runs.RemoveAt(At);
+            DeleteRunGhost(GoneId);
         }
     }
 
@@ -1882,6 +1946,16 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             if (!bTake)
                 continue;
             FVhRun Copy = Old.Runs[i];
+            // The import save can carry the other save's route ids: match this save's route by name instead.
+            Copy.RouteId = -1;
+            for (int r = 0; r < Data.Routes.Num(); r++)
+            {
+                if (Data.Routes[r].Name == Copy.Route)
+                {
+                    Copy.RouteId = Data.Routes[r].Id;
+                    break;
+                }
+            }
             if (!(Copy.Outcome == "Completed" && (Data.Routes[0].PbRunId < 0 || Copy.Time < Data.Routes[0].PbTime)))
             {
                 Copy.Points.Empty();
@@ -1889,6 +1963,9 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             }
             Data.Runs.Insert(Copy, Added);
             Have.Add(Copy.Id);
+            // never let a later run reuse an imported id
+            if (Copy.Id >= Data.NextRunId)
+                Data.NextRunId = Copy.Id + 1;
             Added++;
         }
         for (int r = 0; r < Data.Routes.Num(); r++)
@@ -2104,6 +2181,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void StartAttempt()
     {
         bInAttempt = true;
+        AttemptLayout = Data.Routes[Data.Active].LayoutVersion;
+        AttemptGates = Data.Routes[Data.Active].Gates.Num();
         NextGate = 0;
         GateTimes.Empty();
         TracePoints.Empty();
@@ -2125,6 +2204,10 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void CheckGates(FVector P0, FVector P1, float64 T0, float64 T1)
     {
         int A = Data.Active;
+        // Checkpoints were edited during this attempt: it keeps the layout it started on, so stop
+        // measuring against the new one (indices no longer line up).
+        if (Data.Routes[A].LayoutVersion != AttemptLayout)
+            return;
         int Gates = Data.Routes[A].Gates.Num();
         float64 Rad = Data.Routes[A].GateRadius;
         for (int g = NextGate; g < Gates && g < GateMin.Num(); g++)
@@ -2230,6 +2313,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         FVhRun Run;
         Run.Id = Data.NextRunId;
         Data.NextRunId++;
+        Run.RouteId = Data.Routes[Data.Active].Id;
         Run.Route = Data.Routes[Data.Active].Name;
         Run.Outcome = Outcome;
         Run.Time = T;
@@ -2242,10 +2326,14 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void FinishAttempt(float64 Final)
     {
         int A = Data.Active;
-        while (GateTimes.Num() < Data.Routes[A].Gates.Num())
+        // Saved against the layout the attempt was run on. Editing checkpoints mid-run bumps the route's
+        // layout, and the old splits must not be padded or stamped with the new one.
+        bool bLayoutChanged = Data.Routes[A].LayoutVersion != AttemptLayout;
+        while (GateTimes.Num() < AttemptGates)
             GateTimes.Add(-1);
-        bool bHadPb = Data.Routes[A].PbRunId >= 0;
-        ShowSplit(Data.Routes[A].Gates.Num(), Final);
+        bool bHadPb = !bLayoutChanged && Data.Routes[A].PbRunId >= 0;
+        if (!bLayoutChanged)
+            ShowSplit(Data.Routes[A].Gates.Num(), Final);
         APawn Pawn = Gameplay::GetPlayerPawn(0);
         if (Pawn != nullptr)
         {
@@ -2254,7 +2342,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         // Missed gates stay at -1 (not a hit). No automatic gate movement:
         // checkpoint layouts stay intentional; ordinary misses never invalidate history.
-        bool bStore = Settings.TrackMode != 2 || Data.Routes[A].PbRunId < 0 || Final < Data.Routes[A].PbTime;
+        // A run on an edited layout is never the PB of the new one, so "PB only" does not keep it.
+        bool bStore = Settings.TrackMode != 2 || (!bLayoutChanged && (Data.Routes[A].PbRunId < 0 || Final < Data.Routes[A].PbTime));
         if (!bStore)
         {
             // Run tracking is set to PB only: counted as an attempt, not stored.
@@ -2267,6 +2356,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             return;
         }
         FVhRun Run = MakeRun("Completed", Final);
+        Run.LayoutVersion = AttemptLayout;   // the layout the attempt was run on, not the edited one
         Run.Splits.Add(Final);
         Run.Points = TracePoints;
         Run.Times = TraceTimes;
@@ -2277,7 +2367,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         int RunIdx = Data.Runs.Num() - 1;
         SaveRunGhost(Run.Id);
 
-        if (Data.Routes[A].Gates.Num() == 0 && Data.Routes[A].bAuto)
+        if (!bLayoutChanged && Data.Routes[A].Gates.Num() == 0 && Data.Routes[A].bAuto)
         {
             CutAutoGates(A, RunIdx);
             Data.Runs[RunIdx].LayoutVersion = Data.Routes[A].LayoutVersion;
@@ -2287,7 +2377,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         Retime(A);
         // Near misses are only reported - checkpoints are never moved automatically.
-        FString Miss = NearMisses();
+        FString Miss = bLayoutChanged ? "" : NearMisses();
         FString Msg = "";
         if (Data.Routes[A].PbRunId == Run.Id)
             Msg = bHadPb ? "NEW PB" : "First time on this route";
@@ -2307,7 +2397,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void EndAttempt(FString Outcome, float64 At)
     {
         int A = Data.Active;
-        while (GateTimes.Num() < Data.Routes[A].Gates.Num())
+        while (GateTimes.Num() < AttemptGates)
             GateTimes.Add(-1);
         // Missed gates stay at -1 (not a hit). No automatic gate movement:
         // checkpoint layouts stay intentional; ordinary misses never invalidate history.
@@ -2327,6 +2417,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             return;
         }
         FVhRun Run = MakeRun(Outcome, At);
+        Run.LayoutVersion = AttemptLayout;   // the layout the attempt was run on, not the edited one
         if (Settings.bKeepFailed && TracePoints.Num() > 1)
         {
             Run.Points = TracePoints;
@@ -2454,6 +2545,25 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         return Settings.KeyGate2;
     }
 
+    // Which settings row already has this key (-1 = free). Except = the row being changed.
+    int KeyOwner(int Idx, int Except)
+    {
+        for (int Id = 30; Id <= 35; Id++)
+            if (Id != Except && KeySetting(Id) == Idx)
+                return Id;
+        return -1;
+    }
+
+    // Keys the open menu reads itself: pages 1-6, PageUp/PageDown, row select Home/Insert,
+    // and the RUNS / MAP letters.
+    bool IsMenuControl(int Idx)
+    {
+        FString K = KeyName(Idx);
+        return K == "1" || K == "2" || K == "3" || K == "4" || K == "5" || K == "6"
+            || K == "PageUp" || K == "PageDown" || K == "Home" || K == "Insert"
+            || K == "C" || K == "P" || K == "F" || K == "S" || K == "N" || K == "R" || K == "A";
+    }
+
     void StartListen(int Id)
     {
         ListenKey = Id;
@@ -2483,6 +2593,20 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             ListenWas[i] = bDown;
             if (!bNew)
                 continue;
+            FString Got = KeyNames[i];
+            int Owner = KeyOwner(i, ListenKey);
+            if (Owner >= 0)
+            {
+                FString Used = SettingLabel(Owner);
+                Flash(f"{Got} is already {Used} - press another key   (Esc cancels)");
+                continue;
+            }
+            if ((ListenKey == 30 || ListenKey == 31) && IsMenuControl(i))
+            {
+                // The menu reads this key itself, so the shortcut would never fire while it is open.
+                Flash(f"{Got} is a menu key - press another key   (Esc cancels)");
+                continue;
+            }
             if (ListenKey == 30) Settings.KeyMenu = i;
             if (ListenKey == 31) Settings.KeyTrial = i;
             if (ListenKey == 32) Settings.KeyCorner = i;
@@ -2770,9 +2894,14 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         DeltaText.SetColorAndOpacity(FSlateColor(C1));
         FString Info = "TIME TRIAL";
         if (!bTTHas1 || !bTTHas2)
-            Info += "   V = checkpoint 1, B = checkpoint 2 (or the menu, F6)";
+        {
+            FString Gate1Key = KeyName(Settings.KeyGate1);
+            FString Gate2Key = KeyName(Settings.KeyGate2);
+            FString MenuKey = KeyName(Settings.KeyMenu);
+            Info += f"   {Gate1Key} = checkpoint 1, {Gate2Key} = checkpoint 2 (or the menu, {MenuKey})";
+        }
         else if (TTState == 0)
-            Info += "   go through checkpoint 1, or load a state (Z)";
+            Info += "   go through checkpoint 1";
         else if (TTState == 1)
             Info += "   running - go through checkpoint 2";
         else
@@ -2782,7 +2911,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             FString BestStr = TimeText(TTBest);
             Info += f"   best {BestStr}";
         }
-        Info += "   F7 = back to Routebook";
+        FString TrialKey = KeyName(Settings.KeyTrial);
+        Info += f"   {TrialKey} = back to Routebook";
         InfoText.SetText(FText::FromString(Info));
     }
 
@@ -3620,7 +3750,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             {
                 if (bConfirmWipe)
                 {
+                    TArray<int> Gone;
+                    for (int d = 0; d < Data.Runs.Num(); d++)
+                        Gone.Add(Data.Runs[d].Id);
                     Data.Runs.Empty();
+                    for (int g = 0; g < Gone.Num(); g++)
+                        DeleteRunGhost(Gone[g]);
                     Data.TotalAttempts = 0;
                     Data.TotalResets = 0;
                     for (int r = 0; r < Data.Routes.Num(); r++)
@@ -3710,6 +3845,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                 Data.Routes[r].RefRunId = -1;
             Retime(r);
         }
+        DeleteRunGhost(Id);
         SelRun = Math::Max(0, Math::Min(SelRun, Data.Runs.Num() - 1));
         SaveData();
         Flash(f"Run #{Id} deleted");
@@ -3887,14 +4023,37 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         UseAsReference(RunIdx);
     }
 
+    // A name is shown everywhere a route is named, so never hand out one a route or an old run carries
+    // (deleting a route leaves its runs behind).
+    FString NextRouteName()
+    {
+        int Number = 1;
+        while (true)
+        {
+            FString Try = f"Route {Number}";
+            bool bUsed = false;
+            for (int r = 0; r < Data.Routes.Num(); r++)
+                if (Data.Routes[r].Name == Try)
+                    bUsed = true;
+            for (int i = 0; i < Data.Runs.Num(); i++)
+                if (Data.Runs[i].Route == Try)
+                    bUsed = true;
+            if (!bUsed)
+                return Try;
+            Number++;
+        }
+        return "Route";
+    }
+
     void NewRoute()
     {
         FVhRoute R;
-        int Number = Data.Routes.Num() + 1;
-        R.Name = f"Route {Number}";
+        R.Id = Data.NextRouteId++;
+        FString NewName = NextRouteName();
+        R.Name = NewName;
         Data.Routes.Add(R);
         ActivateRoute(Data.Routes.Num() - 1);
-        Flash(f"New route: Route {Number} - finish once, or add checkpoints on the MAP page");
+        Flash(f"New route: {NewName} - finish once, or add checkpoints on the MAP page");
     }
 
     void DeleteRoute(int R)
@@ -3984,6 +4143,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             if (Settings.TrackMode == 0) Flash("Run tracking: every run is kept");
             if (Settings.TrackMode == 1) Flash("Run tracking: finished runs only (resets are only counted)");
             if (Settings.TrackMode == 2) Flash("Run tracking: PB only (other runs are only counted)");
+        }
+        if (Which == 14)
+        {
+            Settings.HistoryKeep = Math::Max(VHR_HISTORY_MIN, Math::Min(VHR_HISTORY_MAX, Settings.HistoryKeep + (Dir < 0 ? -VHR_HISTORY_STEP : VHR_HISTORY_STEP)));
+            int K = Settings.HistoryKeep;
+            Flash(f"History keeps the newest {K} lines");
         }
         if (Which >= 30 && Which <= 35)
         {
@@ -4271,9 +4436,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (DeltaText == nullptr || InfoText == nullptr)
             return;
         bool bShow = Settings.bHud && !bMenuOpen;
-        DeltaText.SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        InfoText.SetVisibility(bShow ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
-        if (!bShow)
+        // GhostView's watch screen already shows the ghost times: keep our lines
+        // out of it, and let them come back when the watch ends.
+        bool bShowInfo = bShow && !bGvWatching;
+        DeltaText.SetVisibility(bShowInfo ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        InfoText.SetVisibility(bShowInfo ? ESlateVisibility::HitTestInvisible : ESlateVisibility::Collapsed);
+        if (!bShowInfo)
             return;
         int A = Data.Active;
         int Sections = Data.Routes[A].Gates.Num() + 1;
@@ -4352,17 +4520,29 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         InfoText.SetText(FText::FromString(Info));
     }
 
+    // GhostView's watch screen widget class, matched by name at runtime so the two mods never depend on each other.
+    FString VHR_GV_WATCH_CLASS = "GvScreen";
+    // True while a GhostView watch screen is in the viewport. Refreshed with the gameplay UI scan (at most every 0.5 s).
+    bool bGvWatching = false;
+
     UUserWidget FindGameplayUI()
     {
         TArray<UUserWidget> Widgets;
         Widget::GetAllWidgetsOfClass(Widgets, UUserWidget::StaticClass(), false);
+        UUserWidget Found = nullptr;
+        bGvWatching = false;
         for (int i = 0; i < Widgets.Num(); i++)
         {
             UUserWidget W = Widgets[i];
-            if (W != nullptr && W.IsInViewport() && W.GetClass().GetName().ToString().Contains("GameplayUI"))
-                return W;
+            if (W == nullptr || !W.IsInViewport())
+                continue;
+            FString ClassName = W.GetClass().GetName().ToString();
+            if (Found == nullptr && ClassName.Contains("GameplayUI"))
+                Found = W;
+            if (ClassName.Contains(VHR_GV_WATCH_CLASS))
+                bGvWatching = true;
         }
-        return nullptr;
+        return Found;
     }
 
     // The game can rebuild or swap its gameplay UI (loading a ghost to chase, for example). Our timer lines live inside it, so when
@@ -4561,7 +4741,6 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     TArray<int> FilteredRuns()
     {
         TArray<int> R;
-        FString RouteNm = Data.Routes[Data.Active].Name;
         FString Today = FDateTime::UtcNow().ToString().LeftChop(8);
         int Limit = TimeFilter == 2 ? 100 : 100000;
         for (int i = Data.Runs.Num() - 1; i >= 0; i--)
@@ -4569,7 +4748,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             bool bDone = Data.Runs[i].Outcome == "Completed";
             bool bGhost = Data.Runs[i].Outcome == "Ghost";
             bool bOk = (RunFilter == 3) ? bGhost : (!bGhost && (RunFilter == 2 || (RunFilter == 0 && bDone) || (RunFilter == 1 && !bDone)));
-            if (bOk && !bAllRoutes && Data.Runs[i].Route != RouteNm)
+            if (bOk && !bAllRoutes && !IsOnRoute(Data.Runs[i], Data.Active))
                 bOk = false;
             if (bOk && TimeFilter == 1 && !Data.Runs[i].Utc.Contains(Today))
                 bOk = false;
@@ -4949,7 +5128,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     {
         int A = Data.Active;
         float64 RefT = RefTimeFor(A);
-        if (Data.Runs[Idx].Outcome != "Completed" || RefT <= 0 || Data.Runs[Idx].Route != Data.Routes[A].Name)
+        if (Data.Runs[Idx].Outcome != "Completed" || RefT <= 0 || !IsOnRoute(Data.Runs[Idx], A))
             return -999;
         return Math::Max(0.0, Data.Runs[Idx].Time - RefT);
     }
@@ -5775,6 +5954,26 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             Flash("Could not save this run's ghost");
     }
 
+    // Delete the saved ghost copies of a run that is leaving Data.Runs (both names the game may have written).
+    // Our own copies only: Saved\RoutebookGhosts\<map>\Run_<id>; Inbox and the game's Ghosts folder are never touched.
+    void DeleteRunGhost(int Id)
+    {
+        if (Id < 0)
+            return;
+        if (bWatching && (Id == WatchIdA || Id == WatchIdB))
+            return;   // the ghost the game is playing right now
+        for (int i = 0; i < Data.Runs.Num(); i++)
+        {
+            if (Data.Runs[i].Id == Id)
+                return;   // another saved run still uses this ghost file
+        }
+        FString Base = RunGhostBase(Id);
+        if (Base.Len() == 0)
+            return;
+        GhostReplayFile::DeleteFileIfExists(Base + ".gz");
+        GhostReplayFile::DeleteFileIfExists(Base + ".json.gz");
+    }
+
     // Watch one run (IdB < 0) or two runs together as ghosts in the game's ghost camera.
     // Section > 0: both start at the beginning of that section (each at its own time there).
     // V switches which ghost the camera follows. The menu comes back when the ghost ends or you leave the camera.
@@ -6014,7 +6213,11 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                     Data.Runs[Match].Src = Key;
                     Attached++;
                     if (Have >= 0)
+                    {
+                        int GoneId = Data.Runs[Have].Id;
                         Data.Runs.RemoveAt(Have);   // listed as a separate ghost before: now on its run
+                        DeleteRunGhost(GoneId);
+                    }
                 }
                 continue;
             }
@@ -6810,12 +7013,12 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             bUsePreview = true;
             int Id = Data.Runs[Idx].Id;
             FString T = TimeText(Data.Runs[Idx].Time);
-            int Number = Data.Routes.Num() + 1;
+            FString NextName = NextRouteName();
             Menu.SetLine(Menu.Left[0], f"NEW ROUTE FROM RUN #{Id}   {T}", Accent);
             Menu.SetLine(Menu.Left[1], "The map shows the run and the checkpoints that would be placed.", VhrGrey());
             DrawAllPlot(Idx, -1, 920, 640, Accent);
             Menu.SetLine(Menu.Right[0], "WHAT HAPPENS", Accent);
-            Menu.SetLine(Menu.Right[2], f"A new route called Route {Number} is made.", VhrWhite());
+            Menu.SetLine(Menu.Right[2], f"A new route called {NextName} is made.", VhrWhite());
             Menu.SetLine(Menu.Right[3], "9 checkpoints are spaced evenly along this run.", VhrWhite());
             Menu.SetLine(Menu.Right[4], "That makes 10 sections, each timed.", VhrWhite());
             Menu.SetLine(Menu.Right[5], "The route becomes the active one.", VhrWhite());
@@ -7214,7 +7417,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         int N10 = 0;
         for (int i = Data.Runs.Num() - 1; i >= 0; i--)
         {
-            if (Data.Runs[i].Outcome != "Completed" || Data.Runs[i].Route != RouteName)
+            if (Data.Runs[i].Outcome != "Completed" || !IsOnRoute(Data.Runs[i], A))
                 continue;
             Times.Add(Data.Runs[i].Time);
             Days.Add(Data.Runs[i].Utc.LeftChop(9));
@@ -7505,6 +7708,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         Ids.Add(5);
         Ids.Add(12);
         Ids.Add(13);
+        Ids.Add(14);
         Ids.Add(8);
         Ids.Add(30);
         Ids.Add(31);
@@ -7558,6 +7762,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (Id == 8) { FString V = OnOff(Settings.bKeepFailed); return f"Keep failed paths     {V}"; }
         if (Id == 13) { FString V = Settings.CompareMode == 0 ? "PB" : (Settings.CompareMode == 1 ? "SoB (any attempt)" : "SoB (finished runs)"); return f"Compare against         {V}"; }
         if (Id == 12) { FString V = Settings.TrackMode == 0 ? "Every run" : (Settings.TrackMode == 1 ? "Finished runs only" : "PB only"); return f"Run tracking           {V}"; }
+        if (Id == 14) { int K = Settings.HistoryKeep; FString V = f"{K}"; return f"History lines kept      {V}"; }
         if (Id >= 30 && Id <= 35)
         {
             FString Nm = "";

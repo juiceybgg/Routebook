@@ -31,7 +31,14 @@ New-Item -ItemType Directory -Force $build, $stockDir, $modsDir | Out-Null
 Start-Transcript -Path "$build\build-log.txt" | Out-Null
 
 function Sha($p) { (Get-FileHash $p -Algorithm SHA256).Hash }
-function Save-State($s) { $s | ConvertTo-Json | Set-Content $stateFile -Encoding UTF8 }
+function Save-State($s) {
+    $json = $s | ConvertTo-Json
+    $tmp  = "$stateFile.tmp"
+    Set-Content $tmp $json -Encoding UTF8
+    Move-Item $tmp $stateFile -Force
+    $back = Get-Content $stateFile -Raw
+    if (-not $back -or $back.Trim() -ne $json.Trim()) { throw "The install record could not be saved ($stateFile)." }
+}
 function Get-BuildId {
     $acf = "$steamapps\appmanifest_4131730.acf"
     if (Test-Path $acf) { $m = [regex]::Match((Get-Content $acf -Raw), '"buildid"\s+"(\d+)"'); if ($m.Success) { return $m.Groups[1].Value } }

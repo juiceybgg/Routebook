@@ -2,7 +2,7 @@
 
 Routes, checkpoints, splits and run history for VHOLUME.
 
-[Download 3.13.1](https://github.com/juiceybgg/Routebook/releases/download/v3.13.1/Routebook-3.13.1.zip)
+[Download 3.14.0](https://github.com/juiceybgg/Routebook/releases/download/v3.14.0/Routebook-3.14.0.zip)
 
 For VHOLUME Steam build <!-- build -->27325765<!-- /build -->, Windows. [Older versions](https://github.com/juiceybgg/Routebook/releases)
 
@@ -58,6 +58,7 @@ Steam can update the game again later. Verify integrity of game files gets you b
 <!-- versions -->
 | Routebook | VHOLUME Steam build | Game updated | Steam console command for that game version |
 |---|---|---|---|
+| [3.14.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.14.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.13.1](https://github.com/juiceybgg/Routebook/releases/tag/v3.13.1) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.13.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.13.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |
 | [3.12.0](https://github.com/juiceybgg/Routebook/releases/tag/v3.12.0) | 27325765 | 2026-12-11 | `download_depot 4131730 4131731 5022810199269099972` |

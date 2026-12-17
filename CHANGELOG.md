@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.14.0 (2026-12-17)
+- New setting, History lines kept (1000 to 3000, default 3000), so the run history file stops growing forever. Older saves still load.
+- Each route now has its own id, so a route you create after deleting another can no longer show the deleted route's runs, PB or stats. Existing saves are upgraded the first time they load.
+- Importing old runs can no longer hand out a run id that is already used, so PB tags, comparisons and ghost files stay with the right run.
+- The time trial hint shows the keys you actually bound.
+- Editing checkpoints in the middle of an attempt no longer records that attempt under the new layout.
+- You can no longer bind one key to two actions, or to a key the open menu already uses.
+- Leaderboards: a map card opens its map, and the small i opens its times. "Not ranked" cards say "finish" instead of overlapping text.
+- Saved ghost files are deleted together with the run they belong to.
+- While a GhostView watch is open, Routebook keeps its own time lines out of the way.
+
 ## 3.13.1 (2026-12-13)
 - Fixed: opening Leaderboards without Steam signed in showed saved runs as new PBs and lost your places.
 

@@ -824,6 +824,7 @@ class UVhBoardPage : UUserWidget
     TArray<FString> BList;
     TArray<UCanvasPanel> Cards;
     TArray<UButton> CardHits;
+    TArray<UButton> CardInfo;       // the small "i" on a card: its times
     TArray<UImage> CardStrip;
     TArray<UImage> CardGlow;
     TArray<UTextBlock> CardName;
@@ -1356,7 +1357,7 @@ class UVhBoardPage : UUserWidget
         for (int i = 0; i < Cards.Num(); i++)
         {
             float In = Math::Clamp((Appear - i * 0.022) / 0.2, 0.0, 1.0);
-            bool bOver = CardHits[i].IsHovered();
+            bool bOver = CardHits[i].IsHovered() || CardInfo[i].IsHovered();
             float Bob = Level == 2 ? Math::Sin(T * 2.2 + i * 0.55) * 2.5 : 0.0;
             Cards[i].SetRenderOpacity(float32(In));
             Cards[i].SetRenderTranslation(FVector2D(0, (1 - In) * 18 - (bOver ? 4 : 0) + Bob));
@@ -1428,6 +1429,7 @@ class UVhBoardPage : UUserWidget
         SortLine.Empty();
         Cards.Empty();
         CardHits.Empty();
+        CardInfo.Empty();
         CardStrip.Empty();
         CardGlow.Empty();
         CardName.Empty();
@@ -1566,7 +1568,27 @@ class UVhBoardPage : UUserWidget
                 Rim.Add(Rect(Card, C(4), 0, 0, 3, 156));
             }
             CardHits.Add(Button(Card, 0, 0, 378, 156));
+            // above the card's own button: opens the times instead of the map
+            Rect(Card, Faded(C(10), 0.22), 330, 82, 36, 34);
+            Text(Card, "i", 14, C(2), 345, 87);
+            CardInfo.Add(Button(Card, 330, 82, 36, 34));
         }
+        CardInfo[0].OnClicked.AddUFunction(this, n"Info0");
+        CardInfo[1].OnClicked.AddUFunction(this, n"Info1");
+        CardInfo[2].OnClicked.AddUFunction(this, n"Info2");
+        CardInfo[3].OnClicked.AddUFunction(this, n"Info3");
+        CardInfo[4].OnClicked.AddUFunction(this, n"Info4");
+        CardInfo[5].OnClicked.AddUFunction(this, n"Info5");
+        CardInfo[6].OnClicked.AddUFunction(this, n"Info6");
+        CardInfo[7].OnClicked.AddUFunction(this, n"Info7");
+        CardInfo[8].OnClicked.AddUFunction(this, n"Info8");
+        CardInfo[9].OnClicked.AddUFunction(this, n"Info9");
+        CardInfo[10].OnClicked.AddUFunction(this, n"Info10");
+        CardInfo[11].OnClicked.AddUFunction(this, n"Info11");
+        CardInfo[12].OnClicked.AddUFunction(this, n"Info12");
+        CardInfo[13].OnClicked.AddUFunction(this, n"Info13");
+        CardInfo[14].OnClicked.AddUFunction(this, n"Info14");
+        CardInfo[15].OnClicked.AddUFunction(this, n"Info15");
         CardHits[0].OnClicked.AddUFunction(this, n"Card0");
         CardHits[1].OnClicked.AddUFunction(this, n"Card1");
         CardHits[2].OnClicked.AddUFunction(this, n"Card2");
@@ -2257,7 +2279,7 @@ class UVhBoardPage : UUserWidget
         }
         else if (Mode == 4)                   // not ranked: the time that gets you on the board
         {
-            Say(CardBig[i], Chase > 0 ? Clock(Chase) : "any time");
+            Say(CardBig[i], Chase > 0 ? Clock(Chase) : "finish");
             Say(CardSub[i], TimeLine);
             Say(CardFoot[i], GapLine);
             Paint(CardFoot[i], C(4));
@@ -2370,6 +2392,37 @@ class UVhBoardPage : UUserWidget
             Say(DetailC[i], "done");
         else
             Say(DetailC[i], Gap(Mine - TheirTime + 1));
+    }
+
+    // The level behind a board. The two campaign totals have none.
+    FString LevelPath(FString Name)
+    {
+        if (Name == "vholume_main" || Name == "vholume_bside")
+            return "";
+        if (Name == "afterwork_00")
+            return "/Game/Levels/" + Name;
+        if (Name == "ConaptProject00")
+            return "/Game/Levels/ConaptProject/" + Name;
+        if (Name == "conapt00_inbounds" || Name == "Demo00_Conapt00" || Name == "Demo01_Conapt01"
+            || Name == "Demo02_Fastlife00" || Name == "Demo03_Sewers00" || Name == "Demo03_Sewers02"
+            || Name == "Demo04_Sewers01" || Name == "Demo07_Showers00" || Name == "Demo10_Dam")
+            return "/Game/Levels/DemoConapt/" + Name;
+        return "/Game/Levels/Gold/" + Name;
+    }
+
+    // A click on a card loads its map; a total has no map, so it shows its times.
+    void PlayCard(int i)
+    {
+        int n = Page * VHB_CARDS + i;
+        if (n >= Order.Num())
+            return;
+        FString Path = LevelPath(Cache.Names[Order[n]]);
+        if (Path == "")
+        {
+            ShowCard(i);
+            return;
+        }
+        Gameplay::OpenLevel(FName(Path), true, "");
     }
 
     void ShowCard(int i)
@@ -3191,22 +3244,38 @@ class UVhBoardPage : UUserWidget
     UFUNCTION() void SortBest() { Choose(-1, 2); }
     UFUNCTION() void SortWorst() { Choose(-1, 3); }
     UFUNCTION() void SortNone() { Choose(-1, 4); }
-    UFUNCTION() void Card0() { ShowCard(0); }
-    UFUNCTION() void Card1() { ShowCard(1); }
-    UFUNCTION() void Card2() { ShowCard(2); }
-    UFUNCTION() void Card3() { ShowCard(3); }
-    UFUNCTION() void Card4() { ShowCard(4); }
-    UFUNCTION() void Card5() { ShowCard(5); }
-    UFUNCTION() void Card6() { ShowCard(6); }
-    UFUNCTION() void Card7() { ShowCard(7); }
-    UFUNCTION() void Card8() { ShowCard(8); }
-    UFUNCTION() void Card9() { ShowCard(9); }
-    UFUNCTION() void Card10() { ShowCard(10); }
-    UFUNCTION() void Card11() { ShowCard(11); }
-    UFUNCTION() void Card12() { ShowCard(12); }
-    UFUNCTION() void Card13() { ShowCard(13); }
-    UFUNCTION() void Card14() { ShowCard(14); }
-    UFUNCTION() void Card15() { ShowCard(15); }
+    UFUNCTION() void Card0() { PlayCard(0); }
+    UFUNCTION() void Info0() { ShowCard(0); }
+    UFUNCTION() void Card1() { PlayCard(1); }
+    UFUNCTION() void Info1() { ShowCard(1); }
+    UFUNCTION() void Card2() { PlayCard(2); }
+    UFUNCTION() void Info2() { ShowCard(2); }
+    UFUNCTION() void Card3() { PlayCard(3); }
+    UFUNCTION() void Info3() { ShowCard(3); }
+    UFUNCTION() void Card4() { PlayCard(4); }
+    UFUNCTION() void Info4() { ShowCard(4); }
+    UFUNCTION() void Card5() { PlayCard(5); }
+    UFUNCTION() void Info5() { ShowCard(5); }
+    UFUNCTION() void Card6() { PlayCard(6); }
+    UFUNCTION() void Info6() { ShowCard(6); }
+    UFUNCTION() void Card7() { PlayCard(7); }
+    UFUNCTION() void Info7() { ShowCard(7); }
+    UFUNCTION() void Card8() { PlayCard(8); }
+    UFUNCTION() void Info8() { ShowCard(8); }
+    UFUNCTION() void Card9() { PlayCard(9); }
+    UFUNCTION() void Info9() { ShowCard(9); }
+    UFUNCTION() void Card10() { PlayCard(10); }
+    UFUNCTION() void Info10() { ShowCard(10); }
+    UFUNCTION() void Card11() { PlayCard(11); }
+    UFUNCTION() void Info11() { ShowCard(11); }
+    UFUNCTION() void Card12() { PlayCard(12); }
+    UFUNCTION() void Info12() { ShowCard(12); }
+    UFUNCTION() void Card13() { PlayCard(13); }
+    UFUNCTION() void Info13() { ShowCard(13); }
+    UFUNCTION() void Card14() { PlayCard(14); }
+    UFUNCTION() void Info14() { ShowCard(14); }
+    UFUNCTION() void Card15() { PlayCard(15); }
+    UFUNCTION() void Info15() { ShowCard(15); }
     UFUNCTION() void Pick0() { UseDesign(0, Level); }
     UFUNCTION() void Pick1() { UseDesign(1, Level); }
     UFUNCTION() void Pick2() { UseDesign(2, Level); }
