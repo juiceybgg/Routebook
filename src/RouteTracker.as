@@ -14,7 +14,7 @@
 //
 // F6 opens the menu.  Data: SaveGames/VhRoutesV4_<map>.sav (+ VhRouteSettingsV4.sav, VhRouteHistoryV4.sav)
 
-const FString VHR_VERSION = "3.16.0";
+const FString VHR_VERSION = "3.17.0";
 const float32 VHR_HUD_MARKER = 0.996;
 const int VHR_MAX_TRACES = 60;          // completed runs that keep their full path (plus PB/reference runs)
 const int VHR_MAX_RUNS = 1500;         // saved runs cap: over it the oldest unprotected run is dropped
@@ -33,6 +33,11 @@ const float32 VHR_BTN_Y = 790;
 const float32 VHR_BTN_W = 222;
 const float32 VHR_BTN_H = 34;
 const float32 VHR_BTN_GAP = 236;
+// Shared ghost index tiers (same values as the kit: a const declared in another file is not visible here).
+const int RB_TIER_KEPT = 0;
+const int RB_TIER_LOCAL = 1;
+const int RB_TIER_DOWNLOADED = 2;
+const int RB_TIER_INBOX = 3;
 
 namespace VhrTab
 {
@@ -174,9 +179,6 @@ class UVhRouteData : USaveGame
     int TotalAttempts = 0;             // finished + restarted/left
     UPROPERTY()
     int TotalResets = 0;               // restarted/left
-    // Ghost files already looked at (imported or judged not for this map): never parsed again.
-    UPROPERTY()
-    TArray<FString> GhostDone;
 }
 
 UCLASS()
@@ -1192,6 +1194,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     int FilterOnAll = 0;
     bool bKeepGhostFilter = false;
     TArray<FString> GhostQueue;   // ghost files waiting to be imported, one per tick
+    TArray<int> GhostQueueTiers;  // shared index tier of each queued file (RB_TIER_*)
     int GhostAdded = 0;
     int GhostFail = 0;
     int GhostOther = 0;
@@ -6232,29 +6235,63 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     // Ghosts the game downloaded (leaderboard ghosts you loaded) live in Saved\Ghosts\Downloaded and are
     // deleted by the game later. Each one for this map is kept: copied to our folder and listed as a run
     // with outcome "Ghost" (filter "Downloaded ghosts"), with its path for the map, so Watch / Compare work.
-    // Queues the ghost files not looked at yet (this session or an earlier one: Data.GhostDone is saved). The files are then
-    // imported one per tick (PumpGhostImport) so opening a menu never stalls on a map with many kept ghosts.
+    // Queues the ghost files not decided yet (the shared ghost index remembers them across mods and sessions).
+    // The files are then imported one per tick (PumpGhostImport) so opening a menu never stalls on a map with
+    // many kept ghosts.
     void ImportDownloadedGhosts()
     {
         UGhostReplaySubsystem GS = GetGhostReplaySubsystem();
         if (GS == nullptr || Data == nullptr)
             return;
-        TArray<FString> Files = GS.FindAllJsonFilesRecursive(GS.GetDownloadedGhostDirectory());
+        TArray<FString> Files;
+        TArray<int> Tiers;
+        TArray<FString> Down = GS.FindAllJsonFilesRecursive(GS.GetDownloadedGhostDirectory());
+        for (int n = 0; n < Down.Num(); n++)
+        {
+            Files.Add(Down[n]);
+            Tiers.Add(RB_TIER_DOWNLOADED);
+        }
         // Plus anything dropped into Saved/RoutebookGhosts/Inbox (ghosts kept from earlier, shared by others).
         TArray<FString> Inbox = GS.FindAllJsonFilesRecursive(GS.GetLocalGhostsRootDirectory().Replace("Ghosts", "RoutebookGhosts") + "/Inbox");
         for (int n = 0; n < Inbox.Num(); n++)
+        {
             Files.Add(Inbox[n]);
+            Tiers.Add(RB_TIER_INBOX);
+        }
         // Plus the ghosts kept in GhostView for this map (Saved/GhostView/<map>).
         TArray<FString> Kept = GS.FindAllJsonFilesRecursive(GS.GetLocalGhostsRootDirectory().Replace("Ghosts", "GhostView") + "/" + MapName);
         for (int n = 0; n < Kept.Num(); n++)
+        {
             Files.Add(Kept[n]);
+            Tiers.Add(RB_TIER_KEPT);
+        }
         for (int f = 0; f < Files.Num(); f++)
         {
-            if (GhostSeen.Contains(MapRaw + "|" + Files[f]) || Data.GhostDone.Contains(Files[f]) || GhostQueue.Contains(Files[f]))
+            if (GhostSeen.Contains(MapRaw + "|" + Files[f]) || GhostQueue.Contains(Files[f]))
                 continue;
+            int Row = MuGhostIndexFind(Files[f]);
+            if (Row >= 0)
+            {
+                // Already looked at once: skip when it is unusable, for another map, or imported already.
+                if (!MuGhostIndexKeptAt(Row) || !GhostIsHere(GS, MuGhostIndexMapAt(Row)) || GhostImported(MuGhostIndexKeyAt(Row)))
+                    continue;
+            }
             GhostQueue.Add(Files[f]);
+            GhostQueueTiers.Add(Tiers[f]);
         }
         GhostFilesTotal = Files.Num();
+    }
+
+    bool GhostImported(FString Key)
+    {
+        if (Data == nullptr)
+            return false;
+        for (int i = 0; i < Data.Runs.Num(); i++)
+        {
+            if (Data.Runs[i].Src == Key)
+                return true;
+        }
+        return false;
     }
 
     // One queued ghost file per call (0.01 s timer, and the open menu's tick while the game is paused).
@@ -6266,14 +6303,23 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (GS == nullptr || Data == nullptr)
         {
             GhostQueue.Empty();
+            GhostQueueTiers.Empty();
+            MuGhostIndexFlush();
             return;
         }
         FString Path = GhostQueue[0];
+        int Tier = RB_TIER_DOWNLOADED;
         GhostQueue.RemoveAt(0);
+        if (GhostQueueTiers.Num() > 0)
+        {
+            Tier = GhostQueueTiers[0];
+            GhostQueueTiers.RemoveAt(0);
+        }
         GhostSeen.Add(MapRaw + "|" + Path);
-        ImportOneGhost(GS, Path);
+        ImportOneGhost(GS, Path, Tier);
         if (GhostQueue.Num() > 0)
             return;
+        MuGhostIndexFlush();
         if (GhostFixed || GhostAdded > 0)
             SaveData();
         if (GhostAdded > 0)
@@ -6290,7 +6336,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         GhostShort = 0;
     }
 
-    void ImportOneGhost(UGhostReplaySubsystem GS, FString Path)
+    void ImportOneGhost(UGhostReplaySubsystem GS, FString Path, int Tier)
     {
         FGhostReplayData G;
         FString Resolved = "";
@@ -6301,7 +6347,11 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             GhostFirstErr = Err;
             return;
         }
-        Data.GhostDone.Add(Path);   // looked at for good: never parsed again, in this session or the next
+        FString Key = G.Metadata.RunId.Len() > 0 ? G.Metadata.RunId : Path;
+        float64 Dur = GhostTimeAt(G, Path);
+        // Recorded in the shared index once looked at (a failed load is not marked, so it retries).
+        // -1 = path-only key: no file-size API is bound in the kit (ghost files are write-once).
+        MuGhostIndexMark(Path, -1, Tier, G.Metadata.LevelName, Key, G.Metadata.PlayerName, Math::RoundToInt(Dur * 1000), G.Frames.Num() >= 2);
         if (!GhostIsHere(GS, G.Metadata.LevelName))
         {
             GhostOther++;
@@ -6313,8 +6363,6 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             GhostShort++;
             return;
         }
-        FString Key = G.Metadata.RunId.Len() > 0 ? G.Metadata.RunId : Path;
-        float64 Dur = GhostTimeAt(G, Path);
         bool bHave = false;
         for (int i = 0; i < Data.Runs.Num(); i++)
         {

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.17.0 (2026-12-19)
+
+- Ghost files are read once and remembered, shared with GhostView, so the two mods no longer read the same ghost files separately. Imported ghosts are not looked at again after a restart.
+- The map save no longer carries its own list of ghost files already looked at, so it is a little smaller.
+
 ## 3.16.0 (2026-12-19)
 
 - Opening the menu on a map with many kept ghosts no longer stalls. Ghost files are imported one at a time in the background, and each file is only ever read once.

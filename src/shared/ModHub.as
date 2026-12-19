@@ -1,8 +1,8 @@
-// kit-version: 3
+// kit-version: 4
 // Shared mod hub kit: one icon on the main menu and a hub window for every installed mod.
 // Mods describe themselves when they register (name, version, info, actions); this file names no mod.
 
-const int MU_KIT_VERSION = 3;
+const int MU_KIT_VERSION = 4;
 const int MU_MAX_ACTIONS = 4;
 const int MU_LIST_MAX = 10;
 const int MU_NUDGE_STEP = 4;
@@ -1054,4 +1054,385 @@ void MuCloseMenu()
     UModHubSubsystem H = UModHubSubsystem::Get();
     if (H != nullptr)
         H.MuCloseMenu();
+}
+
+// ------------------------------------------------------------------ shared ghost index
+// One index of ghost files already looked at, shared by every installed mod (one world subsystem, saved in
+// slot "MuGhostIndex"). Rows are parallel arrays of simple types so the game and the hub's readers decode them.
+
+const int MU_GHOST_INDEX_VERSION = 1;
+const int MU_GHOST_TIER_KEPT = 0;        // GhostView/<map>
+const int MU_GHOST_TIER_LOCAL = 1;       // Ghosts/... (your own ghosts, workshop local folders)
+const int MU_GHOST_TIER_DOWNLOADED = 2;  // Ghosts/Downloaded
+const int MU_GHOST_TIER_INBOX = 3;       // RoutebookGhosts/Inbox
+const int MU_GHOST_TIER_OTHER = 4;
+
+UCLASS()
+class UMuGhostIndexSave : USaveGame
+{
+    UPROPERTY()
+    int Version = 0;            // MU_GHOST_INDEX_VERSION; mismatch = rebuild
+    UPROPERTY()
+    TArray<FString> Paths;      // file path exactly as the game returned it
+    UPROPERTY()
+    TArray<int> Sizes;          // bytes, -1 when no size API is available
+    UPROPERTY()
+    TArray<FString> Maps;       // ghost metadata LevelName
+    UPROPERTY()
+    TArray<FString> RunIds;     // ghost identity: RunId when it has one, else the path first read
+    UPROPERTY()
+    TArray<FString> Players;    // ghost metadata PlayerName
+    UPROPERTY()
+    TArray<int> TimesMs;        // exact time in ms, -1 unknown
+    UPROPERTY()
+    TArray<int> Kept;           // 1 = loaded and watchable (frames >= 2), else 0
+    UPROPERTY()
+    TArray<int> Tiers;          // MU_GHOST_TIER_*
+}
+
+UCLASS()
+class UMuGhostIndexSubsystem : UScriptWorldSubsystem
+{
+    UMuGhostIndexSave S;
+    TMap<FString, int> RowOf;   // path -> row
+    bool bLoaded = false;
+    bool bDirty = false;
+    int DirtyRows = 0;
+
+    void MuEnsureLoaded()
+    {
+        if (bLoaded)
+            return;
+        bLoaded = true;
+        S = Cast<UMuGhostIndexSave>(Gameplay::LoadGameFromSlot("MuGhostIndex", 0));
+        if (S != nullptr && S.Version != MU_GHOST_INDEX_VERSION)
+            S = nullptr;            // another format: rebuild from the files
+        if (S == nullptr)
+        {
+            S = Cast<UMuGhostIndexSave>(Gameplay::CreateSaveGameObject(UMuGhostIndexSave::StaticClass()));
+            if (S == nullptr)
+                return;
+            S.Version = MU_GHOST_INDEX_VERSION;
+            bDirty = true;
+            return;
+        }
+        // Parallel lists can be short (old or hand-edited saves) and files can be gone: keep only complete
+        // rows whose file still exists.
+        TArray<FString> KPaths;
+        TArray<int> KSizes;
+        TArray<FString> KMaps;
+        TArray<FString> KRunIds;
+        TArray<FString> KPlayers;
+        TArray<int> KTimes;
+        TArray<int> KKept;
+        TArray<int> KTiers;
+        for (int r = 0; r < S.Paths.Num(); r++)
+        {
+            if (r >= S.Sizes.Num() || r >= S.Maps.Num() || r >= S.RunIds.Num()
+                || r >= S.Players.Num() || r >= S.TimesMs.Num() || r >= S.Kept.Num()
+                || r >= S.Tiers.Num())
+                continue;
+            if (S.Paths[r].Len() == 0 || !FPaths::FileExists(S.Paths[r]))
+                continue;
+            int OldRow = -1;
+            if (RowOf.Find(S.Paths[r], OldRow))
+                continue;           // repeated path: keep the first row only
+            RowOf.Add(S.Paths[r], KPaths.Num());
+            KPaths.Add(S.Paths[r]);
+            KSizes.Add(S.Sizes[r]);
+            KMaps.Add(S.Maps[r]);
+            KRunIds.Add(S.RunIds[r]);
+            KPlayers.Add(S.Players[r]);
+            KTimes.Add(S.TimesMs[r]);
+            KKept.Add(S.Kept[r]);
+            KTiers.Add(S.Tiers[r]);
+        }
+        if (KPaths.Num() != S.Paths.Num() || KSizes.Num() != S.Sizes.Num() || KMaps.Num() != S.Maps.Num()
+            || KRunIds.Num() != S.RunIds.Num() || KPlayers.Num() != S.Players.Num()
+            || KTimes.Num() != S.TimesMs.Num() || KKept.Num() != S.Kept.Num() || KTiers.Num() != S.Tiers.Num())
+            bDirty = true;
+        S.Paths = KPaths;
+        S.Sizes = KSizes;
+        S.Maps = KMaps;
+        S.RunIds = KRunIds;
+        S.Players = KPlayers;
+        S.TimesMs = KTimes;
+        S.Kept = KKept;
+        S.Tiers = KTiers;
+    }
+
+    int MuCount()
+    {
+        MuEnsureLoaded();
+        if (S == nullptr)
+            return 0;
+        return S.Paths.Num();
+    }
+
+    int MuFind(FString Path)
+    {
+        if (Path.Len() == 0)
+            return -1;
+        MuEnsureLoaded();
+        if (S == nullptr)
+            return -1;
+        int Row = -1;
+        if (!RowOf.Find(Path, Row))
+            return -1;
+        if (Row < 0 || Row >= S.Paths.Num())
+            return -1;
+        return Row;
+    }
+
+    bool MuHasFresh(FString Path, int Size)
+    {
+        int Row = MuFind(Path);
+        if (Row < 0)
+            return false;
+        if (Size < 0)
+            return true;            // path-only key
+        int Have = Row < S.Sizes.Num() ? S.Sizes[Row] : -1;
+        return Have >= 0 && Have == Size;
+    }
+
+    FString MuMapAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num() || Row >= S.Maps.Num())
+            return "";
+        return S.Maps[Row];
+    }
+
+    FString MuKeyAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num())
+            return "";
+        if (Row < S.RunIds.Num() && S.RunIds[Row].Len() > 0)
+            return S.RunIds[Row];
+        return S.Paths[Row];
+    }
+
+    FString MuPlayerAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num() || Row >= S.Players.Num())
+            return "";
+        return S.Players[Row];
+    }
+
+    int MuMsAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num() || Row >= S.TimesMs.Num())
+            return -1;
+        return S.TimesMs[Row];
+    }
+
+    bool MuKeptAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num() || Row >= S.Kept.Num())
+            return false;
+        return S.Kept[Row] != 0;
+    }
+
+    int MuTierAt(int Row)
+    {
+        MuEnsureLoaded();
+        if (S == nullptr || Row < 0 || Row >= S.Paths.Num() || Row >= S.Tiers.Num())
+            return -1;
+        return S.Tiers[Row];
+    }
+
+    void MuMark(FString Path, int Size, int Tier, FString MapName, FString RunId, FString Player, int Ms, bool bKept)
+    {
+        if (Path.Len() == 0)
+            return;
+        MuEnsureLoaded();
+        if (S == nullptr)
+            return;
+        int KeptVal = bKept ? 1 : 0;
+        int Row = -1;
+        if (!RowOf.Find(Path, Row))
+            Row = -1;
+        if (Row >= 0 && Row < S.Paths.Num())
+        {
+            int OldSize = Row < S.Sizes.Num() ? S.Sizes[Row] : -1;
+            bool bReplaced = OldSize >= 0 && Size >= 0 && OldSize != Size;
+            if (bReplaced)
+            {
+                // The file was replaced in place: reset that row and fill it again.
+                if (Row < S.Sizes.Num()) S.Sizes[Row] = Size;
+                if (Row < S.Maps.Num()) S.Maps[Row] = MapName;
+                if (Row < S.RunIds.Num()) S.RunIds[Row] = RunId;
+                if (Row < S.Players.Num()) S.Players[Row] = Player;
+                if (Row < S.TimesMs.Num()) S.TimesMs[Row] = Ms;
+                if (Row < S.Kept.Num()) S.Kept[Row] = KeptVal;
+                if (Row < S.Tiers.Num()) S.Tiers[Row] = Tier;
+            }
+            else
+            {
+                if (Row < S.Sizes.Num() && Size >= 0) S.Sizes[Row] = Size;
+                if (Row < S.Maps.Num() && MapName.Len() > 0) S.Maps[Row] = MapName;
+                if (Row < S.RunIds.Num() && RunId.Len() > 0) S.RunIds[Row] = RunId;
+                if (Row < S.Players.Num() && Player.Len() > 0) S.Players[Row] = Player;
+                if (Row < S.TimesMs.Num() && Ms >= 0) S.TimesMs[Row] = Ms;
+                if (Row < S.Kept.Num() && KeptVal != 0) S.Kept[Row] = 1;    // never downgrade kept true -> false
+                if (Row < S.Tiers.Num()) S.Tiers[Row] = Tier;
+            }
+        }
+        else
+        {
+            Row = S.Paths.Num();
+            S.Paths.Add(Path);
+            S.Sizes.Add(Size);
+            S.Maps.Add(MapName);
+            S.RunIds.Add(RunId);
+            S.Players.Add(Player);
+            S.TimesMs.Add(Ms);
+            S.Kept.Add(KeptVal);
+            S.Tiers.Add(Tier);
+            RowOf.Add(Path, Row);
+        }
+        bDirty = true;
+        DirtyRows++;
+        if (DirtyRows >= 100)
+            MuSaveNow();
+    }
+
+    void MuForget(FString Path)
+    {
+        if (Path.Len() == 0)
+            return;
+        MuEnsureLoaded();
+        if (S == nullptr)
+            return;
+        int Row = -1;
+        if (!RowOf.Find(Path, Row))
+            return;
+        if (Row < 0 || Row >= S.Paths.Num())
+            return;
+        if (Row < S.Kept.Num())
+            S.Kept[Row] = 0;
+        if (Row < S.Tiers.Num())
+            S.Tiers[Row] = -1;
+        bDirty = true;
+        DirtyRows++;
+        if (DirtyRows >= 100)
+            MuSaveNow();
+    }
+
+    void MuSaveNow()
+    {
+        if (!bLoaded || S == nullptr || !bDirty)
+            return;
+        if (Gameplay::SaveGameToSlot(S, "MuGhostIndex", 0))
+        {
+            bDirty = false;
+            DirtyRows = 0;
+        }
+    }
+}
+
+// Read/write wrappers: when the subsystem is missing every read is "not known" so callers parse as before.
+int MuGhostIndexCount()
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return 0;
+    return H.MuCount();
+}
+
+int MuGhostIndexFind(FString Path)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return -1;
+    return H.MuFind(Path);
+}
+
+bool MuGhostIndexHas(FString Path)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return false;
+    return H.MuFind(Path) >= 0;
+}
+
+bool MuGhostIndexHasFresh(FString Path, int Size)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return false;
+    return H.MuHasFresh(Path, Size);
+}
+
+FString MuGhostIndexMapAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return "";
+    return H.MuMapAt(Row);
+}
+
+FString MuGhostIndexKeyAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return "";
+    return H.MuKeyAt(Row);
+}
+
+FString MuGhostIndexPlayerAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return "";
+    return H.MuPlayerAt(Row);
+}
+
+int MuGhostIndexMsAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return -1;
+    return H.MuMsAt(Row);
+}
+
+bool MuGhostIndexKeptAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return false;
+    return H.MuKeptAt(Row);
+}
+
+int MuGhostIndexTierAt(int Row)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H == nullptr)
+        return -1;
+    return H.MuTierAt(Row);
+}
+
+void MuGhostIndexMark(FString Path, int Size, int Tier, FString MapName, FString RunId, FString Player, int Ms, bool bKept)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H != nullptr)
+        H.MuMark(Path, Size, Tier, MapName, RunId, Player, Ms, bKept);
+}
+
+void MuGhostIndexForget(FString Path)
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H != nullptr)
+        H.MuForget(Path);
+}
+
+void MuGhostIndexFlush()
+{
+    UMuGhostIndexSubsystem H = UMuGhostIndexSubsystem::Get();
+    if (H != nullptr)
+        H.MuSaveNow();
 }
