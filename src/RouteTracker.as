@@ -14,10 +14,10 @@
 //
 // F6 opens the menu.  Data: SaveGames/VhRoutesV4_<map>.sav (+ VhRouteSettingsV4.sav, VhRouteHistoryV4.sav)
 
-const FString VHR_VERSION = "3.15.0";
+const FString VHR_VERSION = "3.16.0";
 const float32 VHR_HUD_MARKER = 0.996;
 const int VHR_MAX_TRACES = 60;          // completed runs that keep their full path (plus PB/reference runs)
-const int VHR_MAX_RUNS = 3000;
+const int VHR_MAX_RUNS = 1500;         // saved runs cap: over it the oldest unprotected run is dropped
 const int VHR_HISTORY_MIN = 1000;       // Settings > History lines kept (floor)
 const int VHR_HISTORY_MAX = 3000;       // ceiling: the per-attempt save cost grows with this
 const int VHR_HISTORY_STEP = 250;       // 1000, 1250, ... 3000
@@ -115,6 +115,10 @@ struct FVhRoute
     TArray<float64> SpanBest;          // fastest, any attempt (-1 = none)
     UPROPERTY()
     TArray<float64> SpanRunBest;       // fastest, completed runs only (-1 = none)
+    UPROPERTY()
+    TArray<int> SpanBestId;            // run id holding SpanBest (-1 none, -2 live attempt)
+    UPROPERTY()
+    TArray<int> SpanRunBestId;         // run id holding SpanRunBest (-1 none)
 }
 
 USTRUCT()
@@ -170,6 +174,9 @@ class UVhRouteData : USaveGame
     int TotalAttempts = 0;             // finished + restarted/left
     UPROPERTY()
     int TotalResets = 0;               // restarted/left
+    // Ghost files already looked at (imported or judged not for this map): never parsed again.
+    UPROPERTY()
+    TArray<FString> GhostDone;
 }
 
 UCLASS()
@@ -247,6 +254,25 @@ class UVhRouteSettings : USaveGame
 // v1|ATTEMPT|Map|Route|Outcome|IL_ms|Splits_ms(;)|Gates|Utc  - export log
 UCLASS()
 class UVhRouteHistory : USaveGame
+{
+    UPROPERTY()
+    TArray<FString> Entries;
+}
+
+// Attempt spool (run store feed): the history slot above is capped at 3000 lines, this ring keeps 256 x 255 = 65280 attempts.
+// VhSpoolHead says which chunk is open; VhSpool_<chunk % 256> holds "H|1|<chunk>" then up to 255 lines. Export only: never read
+// back by the game, never loaded when a menu opens, written once per attempt end.
+UCLASS()
+class UVhSpoolHead : USaveGame
+{
+    UPROPERTY()
+    int Version = 1;
+    UPROPERTY()
+    int Chunk = 0;
+}
+
+UCLASS()
+class UVhSpoolChunk : USaveGame
 {
     UPROPERTY()
     TArray<FString> Entries;
@@ -1090,6 +1116,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     FString MapName;
     FString MapRaw;               // workshop maps: ghosts name the level ws_<id> while MapName is the map title
     TArray<FString> GhostSeen;    // ghost files already looked at this session (each is loaded once)
+    TArray<int> GhostNoFile;      // ghost runs whose ghost file gave no path this session (plain memory, never saved)
     UVhRouteData Data;
     UVhRouteSettings Settings;
 
@@ -1164,6 +1191,15 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     int FilterOnRuns = 0;
     int FilterOnAll = 0;
     bool bKeepGhostFilter = false;
+    TArray<FString> GhostQueue;   // ghost files waiting to be imported, one per tick
+    int GhostAdded = 0;
+    int GhostFail = 0;
+    int GhostOther = 0;
+    int GhostShort = 0;
+    int GhostFilesTotal = 0;
+    bool GhostFixed = false;
+    FString GhostFirstOther = "";
+    FString GhostFirstErr = "";
     bool bGhostDiag = false;     // the ghost-import problem report was shown once
     int StatScroll = 0;          // STATS page: first day shown in the progress list (0 = newest)
     int SecScroll = 0;           // STATS page: first section shown in the free-time list
@@ -1246,6 +1282,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         FeedBase = Settings.FeedBase;
         FeedSpin = Settings.FeedSpin;
         Data = LoadData();
+        MigrateOldGhosts();
         CylinderMesh = Cast<UStaticMesh>(LoadObject(nullptr, "/Engine/BasicShapes/Cylinder.Cylinder"));
         SphereMesh = Cast<UStaticMesh>(LoadObject(nullptr, "/Engine/BasicShapes/Sphere.Sphere"));
         ShapeMaterial = Cast<UMaterialInterface>(LoadObject(nullptr, "/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
@@ -1465,11 +1502,136 @@ class URoutebookSubsystem : UScriptWorldSubsystem
 
     void SaveData()
     {
+        // Ghost runs never keep a path in the slot: it lives in their ghost file (Run_<id>.gz) and is loaded on demand
+        // (EnsureGhostPath). Also strips paths older saves still hold, so a lazily loaded path is never written back.
+        for (int i = 0; i < Data.Runs.Num(); i++)
+        {
+            if (Data.Runs[i].Outcome == "Ghost")
+            {
+                Data.Runs[i].Points.Empty();
+                Data.Runs[i].Times.Empty();
+            }
+        }
         Gameplay::SaveGameToSlot(Data, "VhRoutesV4_" + MapName, 0);
+    }
+
+    // Older saves stored a copy of every ghost's path and only its time in Splits: work out the gate splits once from
+    // that copy (what Retime used to do), then drop the copy - the ghost file is the original.
+    void MigrateOldGhosts()
+    {
+        for (int i = 0; i < Data.Runs.Num(); i++)
+        {
+            if (Data.Runs[i].Outcome != "Ghost")
+                continue;
+            if (Data.Runs[i].Points.Num() > 1)
+            {
+                for (int r = 0; r < Data.Routes.Num(); r++)
+                {
+                    if (!IsOnRoute(Data.Runs[i], r) || Data.Runs[i].LayoutVersion != Data.Routes[r].LayoutVersion)
+                        continue;
+                    if (Data.Runs[i].Splits.Num() != Data.Routes[r].Gates.Num() + 1)
+                        Data.Runs[i].Splits = MatchRun(i, r);
+                    break;
+                }
+            }
+            Data.Runs[i].Points.Empty();
+            Data.Runs[i].Times.Empty();
+        }
+        // Older saves have no span holder ids: fill them from the saved bests so the first prune keeps those runs.
+        for (int r = 0; r < Data.Routes.Num(); r++)
+            FillOldSpanIds(r);
+    }
+
+    void FillOldSpanIds(int R)
+    {
+        int N = Data.Routes[R].SpanFrom.Num();
+        if (Data.Routes[R].SpanBestId.Num() == N && Data.Routes[R].SpanRunBestId.Num() == N)
+            return;
+        Data.Routes[R].SpanBestId.Empty();
+        Data.Routes[R].SpanRunBestId.Empty();
+        for (int s = 0; s < N; s++)
+        {
+            Data.Routes[R].SpanBestId.Add(-1);
+            Data.Routes[R].SpanRunBestId.Add(-1);
+        }
+        int Sections = Data.Routes[R].Gates.Num() + 1;
+        for (int r = 0; r < Data.Runs.Num(); r++)
+        {
+            if (!IsOnRoute(Data.Runs[r], R) || Data.Runs[r].LayoutVersion != Data.Routes[R].LayoutVersion)
+                continue;
+            TArray<float64> S = RunSplits(r, R);
+            if (S.Num() != Sections)
+                continue;
+            bool bDone = Data.Runs[r].Outcome == "Completed";
+            int PrevNode = 0;
+            float64 PrevT = 0;
+            for (int k = 0; k < Sections; k++)
+            {
+                if (S[k] < 0)
+                    continue;
+                if (k == Sections - 1 && !bDone)
+                    continue;
+                float64 SpanT = S[k] - PrevT;
+                for (int s = 0; s < N; s++)
+                {
+                    if (Data.Routes[R].SpanFrom[s] != PrevNode || Data.Routes[R].SpanTo[s] != k + 1)
+                        continue;
+                    if (Data.Routes[R].SpanBestId[s] < 0 && Data.Routes[R].SpanBest[s] >= 0 && Math::Abs(Data.Routes[R].SpanBest[s] - SpanT) < 0.0001)
+                        Data.Routes[R].SpanBestId[s] = Data.Runs[r].Id;
+                    if (bDone && Data.Routes[R].SpanRunBestId[s] < 0 && Data.Routes[R].SpanRunBest[s] >= 0 && Math::Abs(Data.Routes[R].SpanRunBest[s] - SpanT) < 0.0001)
+                        Data.Routes[R].SpanRunBestId[s] = Data.Runs[r].Id;
+                    break;
+                }
+                PrevNode = k + 1;
+                PrevT = S[k];
+            }
+        }
+    }
+
+    // Appends one line to the spool ring. Load-modify-save inside one call, so a crash between the two saves cannot lose or
+    // duplicate a line: a full chunk is rolled over on the NEXT append, whatever the head says.
+    void SpoolAppend(FString Line)
+    {
+        UVhSpoolHead Hd = Cast<UVhSpoolHead>(Gameplay::LoadGameFromSlot("VhSpoolHead", 0));
+        if (Hd == nullptr)
+            Hd = Cast<UVhSpoolHead>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UVhSpoolHead::StaticClass())));
+        if (Hd == nullptr)
+            return;
+        int Cn = Hd.Chunk;
+        int Slot = Cn % 256;
+        FString SlotName = f"VhSpool_{Slot}";
+        FString Mark = f"H|1|{Cn}";
+        UVhSpoolChunk Ck = Cast<UVhSpoolChunk>(Gameplay::LoadGameFromSlot(SlotName, 0));
+        bool bNewChunk = false;
+        if (Ck != nullptr && Ck.Entries.Num() >= 256 && Ck.Entries[0] == Mark)
+        {
+            // the open chunk is full (the head save was lost or this is the roll-over): open the next one
+            Cn++;
+            Hd.Chunk = Cn;
+            SlotName = f"VhSpool_{Cn % 256}";
+            Mark = f"H|1|{Cn}";
+            Ck = nullptr;
+            bNewChunk = true;
+        }
+        if (Ck == nullptr || Ck.Entries.Num() == 0 || Ck.Entries[0] != Mark)
+        {
+            // empty, or an older lap of the ring: start this chunk fresh
+            Ck = Cast<UVhSpoolChunk>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UVhSpoolChunk::StaticClass())));
+            if (Ck == nullptr)
+                return;
+            Ck.Entries.Empty();
+            Ck.Entries.Add(Mark);
+        }
+        Ck.Entries.Add(Line);
+        if (!Gameplay::SaveGameToSlot(Ck, SlotName, 0))
+            return;
+        if (bNewChunk || Ck.Entries.Num() == 2)
+            Gameplay::SaveGameToSlot(Hd, "VhSpoolHead", 0);
     }
 
     void LogHistory(FString Line)
     {
+        SpoolAppend(Line);
         UVhRouteHistory H = Cast<UVhRouteHistory>(Gameplay::LoadGameFromSlot("VhRouteHistoryV4", 0));
         if (H == nullptr)
             H = Cast<UVhRouteHistory>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UVhRouteHistory::StaticClass())));
@@ -1617,6 +1779,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         Data.Routes[R].SpanTo.Empty();
         Data.Routes[R].SpanBest.Empty();
         Data.Routes[R].SpanRunBest.Empty();
+        Data.Routes[R].SpanBestId.Empty();
+        Data.Routes[R].SpanRunBestId.Empty();
         for (int i = 0; i < Sections; i++)
         {
             Data.Routes[R].Golds.Add(0);
@@ -1644,7 +1808,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
                     continue;
                 if (k == Sections - 1 && !bDone)
                     continue;
-                AddSpan(R, PrevNode, k + 1, S[k] - PrevT, bDone);
+                AddSpan(R, PrevNode, k + 1, S[k] - PrevT, bDone, Data.Runs[r].Id);
                 PrevNode = k + 1;
                 PrevT = S[k];
             }
@@ -1679,8 +1843,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
     }
 
-    // Record a measured span (keep the fastest, separately for any attempt and for completed runs).
-    void AddSpan(int R, int From, int To, float64 T, bool bDone)
+    // Record a measured span (keep the fastest, separately for any attempt and for completed runs) and the run that holds it.
+    void AddSpan(int R, int From, int To, float64 T, bool bDone, int RunId)
     {
         if (To <= From || T <= 0)
             return;
@@ -1699,12 +1863,20 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             Data.Routes[R].SpanTo.Add(To);
             Data.Routes[R].SpanBest.Add(-1);
             Data.Routes[R].SpanRunBest.Add(-1);
+            Data.Routes[R].SpanBestId.Add(-1);
+            Data.Routes[R].SpanRunBestId.Add(-1);
             At = Data.Routes[R].SpanFrom.Num() - 1;
         }
         if (Data.Routes[R].SpanBest[At] < 0 || T < Data.Routes[R].SpanBest[At])
+        {
             Data.Routes[R].SpanBest[At] = T;
+            Data.Routes[R].SpanBestId[At] = RunId;
+        }
         if (bDone && (Data.Routes[R].SpanRunBest[At] < 0 || T < Data.Routes[R].SpanRunBest[At]))
+        {
             Data.Routes[R].SpanRunBest[At] = T;
+            Data.Routes[R].SpanRunBestId[At] = RunId;
+        }
     }
 
     // Fastest way to chain measured spans from point FromNode to the finish (-1 if not possible yet).
@@ -1857,7 +2029,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         return At;
     }
 
-    // Keep the newest traces; always keep PB and reference paths.
+    // Keep the newest traces; always keep the paths of protected runs (Completed, or holding a PB / gold / span best / reference).
     void PruneTraces()
     {
         int Kept = 0;
@@ -1865,22 +2037,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         {
             if (Data.Runs[i].Points.Num() == 0)
                 continue;
-            bool bKeep = Kept < VHR_MAX_TRACES;
-            for (int r = 0; r < Data.Routes.Num(); r++)
-            {
-                if (Data.Routes[r].PbRunId == Data.Runs[i].Id || Data.Routes[r].RefRunId == Data.Runs[i].Id)
-                    bKeep = true;
-                for (int k = 0; k < Data.Routes[r].GoldRunIds.Num(); k++)
-                {
-                    if (Data.Routes[r].GoldRunIds[k] == Data.Runs[i].Id)
-                        bKeep = true;
-                }
-                for (int k = 0; k < Data.Routes[r].RunGoldRunIds.Num(); k++)
-                {
-                    if (Data.Routes[r].RunGoldRunIds[k] == Data.Runs[i].Id)
-                        bKeep = true;
-                }
-            }
+            bool bKeep = Kept < VHR_MAX_TRACES || RunProtected(i);
             if (bKeep)
                 Kept++;
             else
@@ -1890,8 +2047,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             }
         }
         // Over the cap: drop the oldest run that nothing depends on. Completed runs and the runs holding a PB / gold /
-        // reference are kept, otherwise PB, golds and sum of best slowly forget everything older than the last 3000
-        // attempts (about 4 hours of resets; #85).
+        // span best / reference are kept, otherwise PB, golds and sum of best slowly forget everything older than the
+        // last VHR_MAX_RUNS attempts (#85). Lifetime counters are kept separately and never change here.
         while (Data.Runs.Num() > VHR_MAX_RUNS)
         {
             int At = -1;
@@ -1921,6 +2078,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             if (Data.Routes[r].PbRunId == Id || Data.Routes[r].RefRunId == Id)
                 return true;
             if (Data.Routes[r].GoldRunIds.Contains(Id) || Data.Routes[r].RunGoldRunIds.Contains(Id))
+                return true;
+            if (Data.Routes[r].SpanBestId.Contains(Id) || Data.Routes[r].SpanRunBestId.Contains(Id))
                 return true;
         }
         return false;
@@ -2315,7 +2474,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             Data.Routes[A].GoldRunIds[Sec] = -2;
         }
         // The span since the last point hit (one section, or several after a missed checkpoint) - live.
-        AddSpan(A, LastSplitIndex + 1, Sec + 1, SectionTime, false);
+        AddSpan(A, LastSplitIndex + 1, Sec + 1, SectionTime, false, -2);
         if (Data.Routes[A].PbSplits.Num() == Sections && Data.Routes[A].PbSplits[Sec] > 0)
         {
             FString DeltaStr = SignedTime(T - Data.Routes[A].PbSplits[Sec]);
@@ -2454,8 +2613,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         SessionResets++;
         LastRunId = Run.Id;
         LogAttempt(Run);
+        Retime(A);            // rebuild span holders before pruning
         PruneTraces();
-        Retime(A);
         SaveData();
         bInAttempt = false;
         DeltaLine = "";
@@ -2476,7 +2635,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         int Gates = Data.Routes[Data.Active].Gates.Num();
         int IlMs = Ms(Run.Time);
-        FString RouteName = Run.Route;
+        FString RouteName = Run.Route.Replace("|", "_").Replace(";", "_");
         FString Outcome = Run.Outcome;
         FString Utc = Run.Utc;
         LogHistory(f"v1|ATTEMPT|{MapName}|{RouteName}|{Outcome}|{IlMs}|{S}|{Gates}|{Utc}");
@@ -3030,6 +3189,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         if (Now == LastMenuTick)
             return;
         LastMenuTick = Now;
+        PumpGhostImport();
         if (bMenuOpen && bReplay)
         {
             if (!bReplayPaused)
@@ -3981,6 +4141,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     int ReplayOther(int Sel)
     {
         int C = CmpIndex();
+        EnsureGhostPath(C);
         if (C >= 0 && C != Sel && Data.Runs[C].Points.Num() > 1)
             return C;
         int R = RefRunIndex(Data.Active);
@@ -4004,12 +4165,14 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             return;
         }
         int Sel = View != 0 ? RunIndexById(ViewAId) : SelectedRunIndex();
+        EnsureGhostPath(Sel);
         if (Sel < 0 || Data.Runs[Sel].Points.Num() < 2)
         {
             Flash("That run has no stored path (Settings: Keep failed paths)");
             return;
         }
         int Other = View != 0 ? RunIndexById(ViewBId) : ReplayOther(Sel);
+        EnsureGhostPath(Other);
         if (Other < 0)
         {
             Flash("Pick a second run to race against");
@@ -5103,7 +5266,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         }
         if (Id == CmpRunId)
             Tags += " CMP";
-        if (Data.Runs[Idx].Points.Num() > 1)
+        if (Data.Runs[Idx].Points.Num() > 1 || Data.Runs[Idx].Outcome == "Ghost")
             Tags += " *";
         FString NoteTxt = Data.Runs[Idx].Note;
         if (NoteTxt.Len() > 14)
@@ -5230,6 +5393,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     TArray<float64> SectionDiffs(int Idx)
     {
         TArray<float64> Out;
+        EnsureGhostPath(Idx);
+        EnsureGhostPath(CmpIndex());
         int A = Data.Active;
         TArray<float64> S = RunSplits(Idx, A);
         int Sections = Data.Routes[A].Gates.Num() + 1;
@@ -5369,6 +5534,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     {
         if (Idx < 0)
             return;
+        EnsureGhostPath(Idx);
         int A = Data.Active;
         int Id = Data.Runs[Idx].Id;
         FString T = TimeText(Data.Runs[Idx].Time);
@@ -5754,6 +5920,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void DrawAllPlot(int Sel, int Other, float64 W, float64 H, FLinearColor Accent)
     {
         Menu.BeginMap();
+        EnsureGhostPath(Sel);
+        EnsureGhostPath(Other);
         int Basis = (Sel >= 0 && Data.Runs[Sel].Points.Num() > 1) ? Sel : Other;
         if (Basis < 0)
         {
@@ -5899,6 +6067,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             return;
         }
         int Sel = SelectedRunIndex();
+        EnsureGhostPath(Sel);
         if (Sel < 0 || Data.Runs[Sel].Points.Num() < 2)
         {
             Flash("Select a run with a stored path (*) first");
@@ -5915,6 +6084,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         int Idx = SelectedRunIndex();
         if (Idx < 0)
             return;
+        EnsureGhostPath(Idx);
         int Id = Data.Runs[Idx].Id;
         if (Id == PickBaseId)
         {
@@ -6062,6 +6232,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     // Ghosts the game downloaded (leaderboard ghosts you loaded) live in Saved\Ghosts\Downloaded and are
     // deleted by the game later. Each one for this map is kept: copied to our folder and listed as a run
     // with outcome "Ghost" (filter "Downloaded ghosts"), with its path for the map, so Watch / Compare work.
+    // Queues the ghost files not looked at yet (this session or an earlier one: Data.GhostDone is saved). The files are then
+    // imported one per tick (PumpGhostImport) so opening a menu never stalls on a map with many kept ghosts.
     void ImportDownloadedGhosts()
     {
         UGhostReplaySubsystem GS = GetGhostReplaySubsystem();
@@ -6076,92 +6248,117 @@ class URoutebookSubsystem : UScriptWorldSubsystem
         TArray<FString> Kept = GS.FindAllJsonFilesRecursive(GS.GetLocalGhostsRootDirectory().Replace("Ghosts", "GhostView") + "/" + MapName);
         for (int n = 0; n < Kept.Num(); n++)
             Files.Add(Kept[n]);
-        int Added = 0;
-        bool bFixedTimes = false;
-        int nFail = 0;
-        int nOther = 0;
-        int nShort = 0;
-        FString FirstOther = "";
-        FString FirstErr = "";
         for (int f = 0; f < Files.Num(); f++)
         {
-            if (GhostSeen.Contains(MapRaw + "|" + Files[f]))
+            if (GhostSeen.Contains(MapRaw + "|" + Files[f]) || Data.GhostDone.Contains(Files[f]) || GhostQueue.Contains(Files[f]))
                 continue;
-            FGhostReplayData G;
-            FString Resolved = "";
-            FString Err = "";
-            if (!GS.LoadReplayFromFile(Files[f], G, Resolved, Err))
-            {
-                nFail++;
-                FirstErr = Err;
-                continue;
-            }
-            GhostSeen.Add(MapRaw + "|" + Files[f]);
-            if (!GhostIsHere(GS, G.Metadata.LevelName))
-            {
-                nOther++;
-                FirstOther = G.Metadata.LevelName;
-                continue;
-            }
-            if (G.Frames.Num() < 2)
-            {
-                nShort++;
-                continue;
-            }
-            FString Key = G.Metadata.RunId.Len() > 0 ? G.Metadata.RunId : Files[f];
-            float64 Dur = GhostTimeAt(G, Files[f]);
-            bool bHave = false;
-            for (int i = 0; i < Data.Runs.Num(); i++)
-            {
-                if (Data.Runs[i].Outcome == "Ghost" && Data.Runs[i].Src == Key)
-                {
-                    bHave = true;
-                    if (Math::Abs(Data.Runs[i].Time - Dur) > 0.0005)
-                    {
-                        // Kept earlier with the rounded time: use the exact one now.
-                        Data.Runs[i].Time = Dur;
-                        if (Data.Runs[i].Splits.Num() == 1)
-                            Data.Runs[i].Splits[0] = Dur;
-                        bFixedTimes = true;
-                    }
-                }
-            }
-            if (bHave)
-                continue;
-            FVhRun Run = MakeRun("Ghost", Dur);
-            Run.Who = G.Metadata.PlayerName;
-            Run.Src = Key;
-            Run.Splits.Empty();
-            Run.Splits.Add(Dur);
-            for (int k = 0; k < G.Frames.Num(); k += 2)
-            {
-                Run.Points.Add(G.Frames[k].Location);
-                Run.Times.Add(G.Frames[k].TimeSeconds);
-            }
-            FString Base = RunGhostBase(Run.Id);
-            FString Tail = f"/Run_{Run.Id}";
-            GS.EnsureDirectoryExists(Base.LeftChop(Tail.Len()));
-            FString Ignored = "";
-            EEasyJsonCompressionFormat Fmt = GS.DetectCompressionFormatFromPath(Base + ".json.gz", Ignored);
-            if (!GS.SaveReplayDataWithOptionalCompression(G, Base, Fmt))
-                continue;
-            Data.Runs.Add(Run);
-            Added++;
+            GhostQueue.Add(Files[f]);
         }
-        if (bFixedTimes)
-            SaveData();
-        if (Added > 0)
+        GhostFilesTotal = Files.Num();
+    }
+
+    // One queued ghost file per call (0.01 s timer, and the open menu's tick while the game is paused).
+    void PumpGhostImport()
+    {
+        if (GhostQueue.Num() == 0)
+            return;
+        UGhostReplaySubsystem GS = GetGhostReplaySubsystem();
+        if (GS == nullptr || Data == nullptr)
         {
-            SaveData();
-            Flash(f"Kept {Added} downloaded ghost(s) - see Downloaded ghosts in the list");
+            GhostQueue.Empty();
+            return;
         }
-        else if (Files.Num() > 0 && !bGhostDiag && (nFail > 0 || nOther > 0 || nShort > 0))
+        FString Path = GhostQueue[0];
+        GhostQueue.RemoveAt(0);
+        GhostSeen.Add(MapRaw + "|" + Path);
+        ImportOneGhost(GS, Path);
+        if (GhostQueue.Num() > 0)
+            return;
+        if (GhostFixed || GhostAdded > 0)
+            SaveData();
+        if (GhostAdded > 0)
+            Flash(f"Kept {GhostAdded} downloaded ghost(s) - see Downloaded ghosts in the list");
+        else if (GhostFilesTotal > 0 && !bGhostDiag && (GhostFail > 0 || GhostOther > 0 || GhostShort > 0))
         {
             bGhostDiag = true;
-            int nFiles = Files.Num();
-            Flash(f"Ghost files: {nFiles}, unreadable {nFail} ({FirstErr}), other map {nOther} ({FirstOther}), too short {nShort}");
+            Flash(f"Ghost files: {GhostFilesTotal}, unreadable {GhostFail} ({GhostFirstErr}), other map {GhostOther} ({GhostFirstOther}), too short {GhostShort}");
         }
+        GhostAdded = 0;
+        GhostFixed = false;
+        GhostFail = 0;
+        GhostOther = 0;
+        GhostShort = 0;
     }
+
+    void ImportOneGhost(UGhostReplaySubsystem GS, FString Path)
+    {
+        FGhostReplayData G;
+        FString Resolved = "";
+        FString Err = "";
+        if (!GS.LoadReplayFromFile(Path, G, Resolved, Err))
+        {
+            GhostFail++;
+            GhostFirstErr = Err;
+            return;
+        }
+        Data.GhostDone.Add(Path);   // looked at for good: never parsed again, in this session or the next
+        if (!GhostIsHere(GS, G.Metadata.LevelName))
+        {
+            GhostOther++;
+            GhostFirstOther = G.Metadata.LevelName;
+            return;
+        }
+        if (G.Frames.Num() < 2)
+        {
+            GhostShort++;
+            return;
+        }
+        FString Key = G.Metadata.RunId.Len() > 0 ? G.Metadata.RunId : Path;
+        float64 Dur = GhostTimeAt(G, Path);
+        bool bHave = false;
+        for (int i = 0; i < Data.Runs.Num(); i++)
+        {
+            if (Data.Runs[i].Outcome == "Ghost" && Data.Runs[i].Src == Key)
+            {
+                bHave = true;
+                if (Math::Abs(Data.Runs[i].Time - Dur) > 0.0005)
+                {
+                    // Kept earlier with the rounded time: use the exact one now.
+                    Data.Runs[i].Time = Dur;
+                    if (Data.Runs[i].Splits.Num() > 0)
+                        Data.Runs[i].Splits[Data.Runs[i].Splits.Num() - 1] = Dur;
+                    GhostFixed = true;
+                }
+            }
+        }
+        if (bHave)
+            return;
+        FVhRun Run = MakeRun("Ghost", Dur);
+        Run.Who = G.Metadata.PlayerName;
+        Run.Src = Key;
+        Run.Splits.Empty();
+        Run.Splits.Add(Dur);
+        for (int k = 0; k < G.Frames.Num(); k += 2)
+        {
+            Run.Points.Add(G.Frames[k].Location);
+            Run.Times.Add(G.Frames[k].TimeSeconds);
+        }
+        FString Base = RunGhostBase(Run.Id);
+        FString Tail = f"/Run_{Run.Id}";
+        GS.EnsureDirectoryExists(Base.LeftChop(Tail.Len()));
+        FString Ignored = "";
+        EEasyJsonCompressionFormat Fmt = GS.DetectCompressionFormatFromPath(Base + ".json.gz", Ignored);
+        if (!GS.SaveReplayDataWithOptionalCompression(G, Base, Fmt))
+            return;
+        Data.Runs.Add(Run);
+        // Summary only: the path stays in the ghost file. Gate splits are kept so golds, compare and watch work as before.
+        int NewIdx = Data.Runs.Num() - 1;
+        Data.Runs[NewIdx].Splits = MatchRun(NewIdx, Data.Active);
+        Data.Runs[NewIdx].Points.Empty();
+        Data.Runs[NewIdx].Times.Empty();
+        GhostAdded++;
+    }
+
 
     // The game's own saved ghosts for this map (your PB ghosts, Saved/Ghosts/<map>/Normal; it keeps a few
     // older ones). Read only: each is copied into our folder. A ghost whose time matches one of your recorded
@@ -6261,6 +6458,11 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             if (!GS.SaveReplayDataWithOptionalCompression(G, Base2, Fmt))
                 continue;
             Data.Runs.Add(Run);
+            // Summary only: the path stays in the ghost file; gate splits are kept for golds and compare.
+            int NewIdx = Data.Runs.Num() - 1;
+            Data.Runs[NewIdx].Splits = MatchRun(NewIdx, Data.Active);
+            Data.Runs[NewIdx].Points.Empty();
+            Data.Runs[NewIdx].Times.Empty();
             Added++;
         }
         if (Attached + Added > 0)
@@ -6757,12 +6959,45 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     bool LoadGhostData(FString Base, FGhostReplayData& Out)
     {
         UGhostReplaySubsystem GS = GetGhostReplaySubsystem();
+        Out.Frames.Empty();
+        if (GS == nullptr || Base.Len() == 0)
+            return false;
         FString Resolved = "";
         FString Err = "";
-        Out.Frames.Empty();
         if (!GS.LoadReplayFromFile(Base + ".gz", Out, Resolved, Err))
             GS.LoadReplayFromFile(Base + ".json.gz", Out, Resolved, Err);
         return Out.Frames.Num() >= 2;
+    }
+
+    // A ghost run stores no path in the slot: its recording is Run_<id>.gz, read only when the run is drawn or used.
+    // The loaded path lives in the run only in memory; SaveData strips ghost paths so it is never written back.
+    void EnsureGhostPath(int Idx)
+    {
+        if (Data == nullptr || Idx < 0 || Idx >= Data.Runs.Num() || Data.Runs[Idx].Outcome != "Ghost" || Data.Runs[Idx].Points.Num() > 1)
+            return;
+        int Id = Data.Runs[Idx].Id;
+        if (GhostNoFile.Contains(Id))
+            return;
+        FGhostReplayData G;
+        if (!LoadGhostData(RunGhostBase(Id), G))
+        {
+            GhostNoFile.Add(Id);
+            return;
+        }
+        // Same sampling the import used: every 2nd frame.
+        Data.Runs[Idx].Points.Empty();
+        Data.Runs[Idx].Times.Empty();
+        for (int k = 0; k < G.Frames.Num(); k += 2)
+        {
+            Data.Runs[Idx].Points.Add(G.Frames[k].Location);
+            Data.Runs[Idx].Times.Add(G.Frames[k].TimeSeconds);
+        }
+        if (Data.Runs[Idx].Points.Num() < 2)
+        {
+            Data.Runs[Idx].Points.Empty();
+            Data.Runs[Idx].Times.Empty();
+            GhostNoFile.Add(Id);
+        }
     }
 
     // Position / view at time T (seconds into that recording), interpolated between frames.
@@ -6890,6 +7125,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
     void ReplayEntry()
     {
         int Sel = SelectedRunIndex();
+        EnsureGhostPath(Sel);
         if (Sel < 0 || Data.Runs[Sel].Points.Num() < 2)
         {
             Flash("Select a run with a stored path (*) first");
@@ -7058,6 +7294,8 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             CloseView();
             return;
         }
+        EnsureGhostPath(Ia);
+        EnsureGhostPath(Ib);
         int IdA = Data.Runs[Ia].Id;
         int IdB = Data.Runs[Ib].Id;
         FString TA = TimeText(Data.Runs[Ia].Time);
@@ -7243,6 +7481,7 @@ class URoutebookSubsystem : UScriptWorldSubsystem
             Menu.Dot(OffX + P.Y * Scale, OffY - P.X * Scale, 5, FLinearColor(Sh, Sh, Sh + 0.03, 0.7), true);
         }
         // Selected run (from the RUNS tab), drawn over it: green where that section was faster than the reference, red where slower.
+        EnsureGhostPath(Sel);
         if (Sel >= 0 && Data.Runs[Sel].Points.Num() > 1)
         {
             int Step = Math::Max(1, Math::FloorToInt(Data.Runs[Sel].Points.Num() / 500.0));

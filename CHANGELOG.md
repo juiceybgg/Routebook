@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.16.0 (2026-12-19)
+
+- Opening the menu on a map with many kept ghosts no longer stalls. Ghost files are imported one at a time in the background, and each file is only ever read once.
+- Map saves are much smaller. Ghost runs keep their path in their ghost file instead of in the map save, and the save keeps up to 1500 runs. Completed runs and any run holding your PB, a gold, a reference or a best section are always kept, so sum of best, golds and PBs do not change. Lifetime attempt counts are not affected.
+- Every attempt is now also kept in a longer rolling store (about 65,000 attempts) that only external tools read. Settings, History lines kept still sets the history shown in the menu.
+- Route names containing | or ; no longer break the history lines.
+
 ## 3.15.0 (2026-12-17)
 
 - The Leaderboards page now opens from the Mods button on the main menu instead of its own main menu entry. The Mods button appears when an installed mod has a menu page.
