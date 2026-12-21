@@ -23,7 +23,7 @@ class ANewParkourCharacter : ACharacter
     UPROPERTY()
     bool RobertaMode;
 
-    // Chat from this player (client -> host -> everyone). VHOLUME Ranked: a player's own record at match start.
+    // Chat from this player (client -> host -> everyone).
     UFUNCTION()
     void SendChatMessage(FString Message, EChatMessageType Type, FString BubbleOverride) {}
 }

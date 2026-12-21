@@ -14,7 +14,7 @@
 //
 // F6 opens the menu.  Data: SaveGames/VhRoutesV4_<map>.sav (+ VhRouteSettingsV4.sav, VhRouteHistoryV4.sav)
 
-const FString VHR_VERSION = "3.17.0";
+const FString VHR_VERSION = "3.17.1";
 const float32 VHR_HUD_MARKER = 0.996;
 const int VHR_MAX_TRACES = 60;          // completed runs that keep their full path (plus PB/reference runs)
 const int VHR_MAX_RUNS = 1500;         // saved runs cap: over it the oldest unprotected run is dropped

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.17.1 (2026-12-21)
+
+No change in the game.
+
+- Installer: if the record of what is installed goes missing, the installer now recognises every one of my mods in the game file, so it can no longer save an already modded file as the original. It also knows the original file of the current VHOLUME version (Steam build 27527208).
+
 ## 3.17.0 (2026-12-19)
 
 - Ghost files are read once and remembered, shared with GhostView, so the two mods no longer read the same ghost files separately. Imported ghosts are not looked at again after a restart.

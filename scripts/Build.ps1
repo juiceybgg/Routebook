@@ -1,5 +1,5 @@
 ﻿# VHOLUME mod installer (shared by all mods; every mod folder carries an identical copy).
-# installer-version: 2
+# installer-version: 3
 #   Install : add this mod, then rebuild the game's script file with every installed mod compiled together.
 #   Remove  : take this mod out, rebuild with the others (or put the original file back if none are left).
 #   Check   : build + verify with this mod added, but leave the game exactly as it was (use after a game update).
@@ -59,9 +59,10 @@ function Stub-Covers([string]$a, [string]$b) {
     foreach ($l in (Stub-Lines $b)) { if (-not $set.Contains($l)) { return $false } }
     $true
 }
-# Main classes of every mod we know about (the registry plus this one): finding any of them means "a mod is installed".
+# Classes that only our mods bring: finding any of them means "a mod is installed". UModHubSubsystem is in every mod that
+# carries the shared Mods menu (all current ones), the rest are the main classes, for older versions without it.
 function Known-Classes {
-    $c = @('UShufflePercentSubsystem', 'UGvSubsystem', 'UPartyPlaySubsystem', 'URankedSubsystem', [string]$meta.cls)   # public mods; private ones are always registered
+    $c = @('UModHubSubsystem', 'UShufflePercentSubsystem', 'UGvSubsystem', 'URoutebookSubsystem', 'URcSubsystem', 'UCrSubsystem', [string]$meta.cls)
     foreach ($d in (Get-ChildItem $modsDir -Directory -ErrorAction SilentlyContinue)) {
         if (Test-Path "$($d.FullName)\mod.json") { $c += [string]((Get-Content "$($d.FullName)\mod.json" -Raw | ConvertFrom-Json).cls) }
     }
@@ -80,6 +81,7 @@ function Known-Stock([string]$b) {
     switch ($b) {
         '26877153' { return '0172A3A8ED284EDDBFD82505B4B36566012A5D8E2B70FA557DD859D13A5B666D' }
         '27187938' { return '3C0AF25115F0D555BCDE0D806894FC5DBBAC073FB049EF5BC2C10E6B38A7EDA4' }
+        '27527208' { return '4A293D83A9883496F62F0B1372A01F3FCCA62FBE24EC245E0A838EE1B8ADBC66' }
     }
     ''
 }
